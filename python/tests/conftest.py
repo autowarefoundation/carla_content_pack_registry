@@ -178,6 +178,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, s3: dict[str, Any], c
     for var in ("CARLA_PACK_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "CARLA_PACK_REPOS", "AWS_ACCESS_KEY_ID"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("CARLA_PACK_NO_GH", "1")
+    monkeypatch.setenv("CARLA_PACK_DEFAULT_REPOS", "")  # never reach the real Hugging Face Hub
     monkeypatch.setenv("CARLA_PACK_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("CARLA_PACK_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("CARLA_PACK_GITHUB_API", gh.url(gh.api))

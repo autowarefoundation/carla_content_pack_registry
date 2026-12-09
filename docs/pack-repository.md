@@ -105,6 +105,24 @@ prefix = "packs/"
 
 This cannot be used for private packs (they are read anonymously). Put private packs on R2 / S3.
 
+#### The pack list on Hugging Face too (`hf:OWNER/NAME`)
+
+Public packs need no GitHub repository at all: put `carla-packs.toml` at the **root of the Hugging Face dataset** itself,
+and the repository is named `hf:OWNER/NAME` instead of `OWNER/REPO` (`hf:OWNER/NAME/PACK@VERSION` in references).
+carla-pack reads that file anonymously from the dataset's `main` branch (`https://huggingface.co/datasets/OWNER/NAME/resolve/main/carla-packs.toml`),
+so there is no access check: such a list may only name public storage (`type = "huggingface"`, or an S3 bucket with
+`credentials = "anonymous"`); `credentials = "github-release"` is refused.
+
+```bash
+carla-pack publish NishishinjukuPack-1.2.0-carla-0.10.0-Linux.tar.gz          # uploads the pack, appends to ./carla-packs.toml
+hf upload AutowareFoundation/carla-packs carla-packs.toml carla-packs.toml --repo-type dataset   # publishes the list
+```
+
+**`hf:AutowareFoundation/carla-packs` is built in**: every client searches it by map name without any setup
+(after `CARLA_PACK_REPOS` / `carla-pack repo add`). Its packs are found and installed with no GitHub token at all.
+Until that dataset exists it is skipped silently. A user can stop searching it with `carla-pack repo rm hf:AutowareFoundation/carla-packs`
+(`repo add` brings it back), and `CARLA_PACK_DEFAULT_REPOS` replaces the built-in list (empty: none).
+
 ### Google Drive (shared drive, read through rclone)
 
 For a Google Workspace: the packs sit on a **shared drive**, and **who may download them is the drive's sharing**

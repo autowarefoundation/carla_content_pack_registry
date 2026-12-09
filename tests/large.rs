@@ -213,6 +213,7 @@ fn broken_downloads_resume_where_they_stopped() {
         cache_dir: dir.path().join("cache"),
         rclone: Default::default(),
         offline: false,
+        hf_endpoint: "http://127.0.0.1:9".into(),
     })
     .unwrap();
     let release = client.resolve(&PackRef::parse("o/packs/MiniPack").unwrap(), &Filter::default()).unwrap();

@@ -182,8 +182,16 @@ def cmd_repo_rm(args: argparse.Namespace) -> int:
 
 def cmd_repo_ls(args: argparse.Namespace) -> int:
     repos = Client().repos
+    built_in = {r.lower() for r in _core.default_repos()}
     env = bool(os.environ.get("CARLA_PACK_REPOS", "").strip())
-    _out(args, repos, lambda: [print(r) for r in repos] if repos else print("(none: carla-pack repo add OWNER/REPO)"))
+
+    def human() -> None:
+        if not repos:
+            print("(none: carla-pack repo add OWNER/REPO)")
+        for r in repos:
+            print(f"{r}  (built in)" if r.lower() in built_in else r)
+
+    _out(args, repos, human)
     if env and not args.json:
         print("(from CARLA_PACK_REPOS)", file=sys.stderr)
     return 0
@@ -197,6 +205,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
     repos = [args.repo] if args.repo else client.repos
     if not repos:
         raise CliError("no pack repositories: pass OWNER/REPO, run `carla-pack repo add`, or set CARLA_PACK_REPOS")
+    built_in = {r.lower() for r in _core.default_repos()}
     releases: list[dict[str, Any]] = []
     errors: list[str] = []
     for repo in repos:
@@ -205,6 +214,8 @@ def cmd_ls(args: argparse.Namespace) -> int:
         except CarlaPackError as e:
             if args.repo:
                 raise
+            if e.args[1] == "storage_no_access" and repo.lower() in built_in:
+                continue  # a built-in repository not published (yet): nothing to list
             errors.append(f"{repo}: {e.args[0]}")
 
     def human() -> None:
@@ -376,7 +387,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="carla-pack",
-        description="Download CARLA content packs from GitHub-gated S3-compatible storage.",
+        description="Download CARLA content packs from GitHub-gated storage, or from public pack repositories on "
+        "Hugging Face.",
     )
     p.add_argument("--version", action="version", version=f"carla-pack {_core.__version__}")
     p.add_argument("--json", action="store_true", help="machine-readable output")
@@ -389,7 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="repo_list",
         action="append",
         metavar="OWNER/REPO",
-        help="search this pack repository (repeatable; default: CARLA_PACK_REPOS or `carla-pack repo add`)",
+        help="search this pack repository, OWNER/REPO on GitHub or hf:OWNER/NAME on Hugging Face (repeatable; "
+        "default: CARLA_PACK_REPOS or `carla-pack repo add`, and the built-in hf:AutowareFoundation/carla-packs)",
     )
     # The same options after the subcommand; SUPPRESS keeps a value given before it.
     common = argparse.ArgumentParser(add_help=False)
@@ -410,7 +423,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def selection(s: Any, map_target: bool = True) -> None:
         if map_target:
-            s.add_argument("target", help="OWNER/REPO/PACK[@VERSION], or a CARLA map name with --map")
+            s.add_argument(
+                "target", help="OWNER/REPO/PACK[@VERSION] (hf:OWNER/NAME/PACK for Hugging Face), or a map name with --map"
+            )
             s.add_argument("--map", action="store_true", help="TARGET is a map name: use the newest pack providing it")
         s.add_argument("--base-release", help="only packs built for this CARLA base release (e.g. carla-0.10.0-Linux)")
         s.add_argument("--platform", help="only packs for this platform (e.g. Linux)")
@@ -441,7 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("add", "add pack repositories", cmd_repo_add, rsub)
     s.add_argument("repos", nargs="+", metavar="OWNER/REPO")
     s.add_argument("--no-check", dest="check", action="store_false", help="add without reading its manifest")
-    s = add("rm", "remove pack repositories", cmd_repo_rm, rsub)
+    s = add("rm", "remove pack repositories (a built-in one too)", cmd_repo_rm, rsub)
     s.add_argument("repos", nargs="+", metavar="OWNER/REPO")
     add("ls", "list the pack repositories", cmd_repo_ls, rsub)
 

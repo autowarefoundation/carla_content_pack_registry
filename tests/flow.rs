@@ -46,6 +46,7 @@ impl World {
             cache_dir: self.dir.path().join("cache"),
             rclone: Default::default(),
             offline: false,
+            hf_endpoint: self.storage.base_url(),
         })
         .unwrap()
     }
@@ -59,6 +60,7 @@ impl World {
             cache_dir: self.dir.path().join("cache"),
             rclone: Default::default(),
             offline: true,
+            hf_endpoint: self.storage.base_url(),
         })
         .unwrap()
     }
@@ -396,6 +398,76 @@ fn public_packs_come_from_hugging_face_without_any_token() {
     assert_eq!(entry.version, "2.0.0");
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("type = \"huggingface\"") && text.contains("version = \"2.0.0\""), "{text}");
+}
+
+#[test]
+fn pack_repositories_on_hugging_face_need_no_github() {
+    let w = World::new(); // `storage` plays the Hub, `assets` its CDN
+    let hf_repo = "hf:AutowareFoundation/carla-packs";
+    let body = mini_pack(&[]);
+    let manifest = format!(
+        "schema = 1\n[storage]\ntype = \"huggingface\"\nrepo = \"AutowareFoundation/carla-packs\"\n\
+         prefix = \"packs/\"\nendpoint = \"{}\"\n\n[[pack]]\nname = \"MiniPack\"\nversion = \"1.0.0\"\n\
+         base_release = \"carla-0.10.0-Linux\"\nplatform = \"Linux\"\nkey = \"{KEY}\"\nsha256 = \"{}\"\nsize = {}\n\
+         maps = [\"MiniTown\"]\n",
+        w.storage.base_url(),
+        hex_sha256(&body),
+        body.len()
+    );
+    let toml = w.storage.mock(|when, then| {
+        when.method(GET)
+            .path("/datasets/AutowareFoundation/carla-packs/resolve/main/carla-packs.toml")
+            .header_missing("authorization");
+        then.status(200).body(&manifest);
+    });
+    w.storage.mock(|when, then| {
+        when.method(GET).path(format!("/datasets/AutowareFoundation/carla-packs/resolve/main/packs/{KEY}"));
+        then.status(302).header("location", w.assets.url("/cdn/blob"));
+    });
+    w.assets.mock(|when, then| {
+        when.method(GET).path("/cdn/blob").header_missing("authorization");
+        then.status(200).body(body.clone());
+    });
+    // A Hub repository that is not there (the Hub answers 401) is skipped like an unreadable one.
+    w.storage.mock(|when, then| {
+        when.method(GET).path("/datasets/nobody/missing/resolve/main/carla-packs.toml");
+        then.status(401).json_body(json!({ "error": "Invalid username or password." }));
+    });
+
+    // No GitHub token, and GitHub is never asked: the list is public on the Hub.
+    let c = w.client(None, &["nobody/missing-too", "hf:nobody/missing", hf_repo]);
+    let release = c.find_map("MiniTown", Some(&[hf_repo.into(), "hf:nobody/missing".into()]), &Filter::default());
+    let release = release.unwrap();
+    assert_eq!(release.reference(), "hf:AutowareFoundation/carla-packs/MiniPack@1.0.0");
+    let pack = c.install(&release, &w.packs(), &InstallOptions::default()).unwrap();
+    assert_eq!(pack.maps, ["MiniTown"]);
+    assert_eq!(
+        c.resolve(&reference("hf:AutowareFoundation/carla-packs/MiniPack"), &Filter::default()).unwrap(),
+        release
+    );
+    toml.assert_calls(1); // read once per client
+    match c.list_packs("hf:nobody/missing") {
+        Err(Error::StorageNoAccess(msg)) => assert!(msg.contains("does not exist"), "{msg}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    match c.find_map("Elsewhere", Some(&["hf:nobody/missing".into()]), &Filter::default()) {
+        Err(Error::NotFound(msg)) => assert!(msg.contains("hf:nobody/missing (storage_no_access)"), "{msg}"),
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Offline, the pack is found again in the cache under its hf: name.
+    let offline = w.offline_client(&[hf_repo]);
+    assert_eq!(offline.find_map("MiniTown", None, &Filter::default()).unwrap(), release);
+
+    // A list on the Hub cannot hand out credentials: that needs a GitHub release.
+    w.storage.mock(|when, then| {
+        when.method(GET).path("/datasets/someone/private-bucket/resolve/main/carla-packs.toml");
+        then.status(200).body(w.manifest_text("github-release", &[]));
+    });
+    match w.client(None, &[]).list_packs("hf:someone/private-bucket") {
+        Err(Error::Manifest(msg)) => assert!(msg.contains("must be public"), "{msg}"),
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 #[test]

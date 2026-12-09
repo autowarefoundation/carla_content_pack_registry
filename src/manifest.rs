@@ -235,7 +235,9 @@ fn default_hf_endpoint() -> String {
 impl HfStorage {
     fn validate(&self) -> std::result::Result<(), String> {
         validate_endpoint(&self.endpoint)?;
-        validate_repo(&self.repo).map_err(|_| format!("storage.repo {:?} must be OWNER/NAME", self.repo))?;
+        if !matches!(RepoSource::parse(&self.repo), Ok(RepoSource::GitHub(_))) {
+            return Err(format!("storage.repo {:?} must be OWNER/NAME", self.repo));
+        }
         if self.revision.is_empty()
             || self.revision.contains(['?', '#', ' ', '\\'])
             || !is_clean_relpath(&self.revision)
@@ -453,13 +455,43 @@ pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// `OWNER/REPO`: a GitHub repository name.
-pub fn validate_repo(repo: &str) -> Result<()> {
-    let ok = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
-    match repo.split_once('/') {
-        Some((owner, name)) if ok(owner) && ok(name) && name != "." && name != ".." => Ok(()),
-        _ => Err(Error::Usage(format!("{repo:?} is not a GitHub repository (expected OWNER/REPO)"))),
+/// How a pack repository on the Hugging Face Hub is named: `hf:OWNER/NAME`, a public
+/// dataset with `carla-packs.toml` at its root.
+pub const HF_REPO_PREFIX: &str = "hf:";
+
+/// Pack repositories every client searches unless told otherwise: the Autoware
+/// Foundation's public packs on the Hugging Face Hub.
+pub const DEFAULT_REPOS: &[&str] = &["hf:AutowareFoundation/carla-packs"];
+
+/// Where a pack repository's `carla-packs.toml` is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoSource<'a> {
+    /// `OWNER/REPO` on GitHub, read with the user's token: the access check.
+    GitHub(&'a str),
+    /// `hf:OWNER/NAME`, a public Hugging Face dataset read anonymously.
+    HuggingFace(&'a str),
+}
+
+impl<'a> RepoSource<'a> {
+    pub fn parse(repo: &'a str) -> Result<Self> {
+        let ok =
+            |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
+        let (path, source): (&str, fn(&'a str) -> Self) = match repo.strip_prefix(HF_REPO_PREFIX) {
+            Some(path) => (path, Self::HuggingFace),
+            None => (repo, Self::GitHub),
+        };
+        match path.split_once('/') {
+            Some((owner, name)) if ok(owner) && ok(name) && name != "." && name != ".." => Ok(source(path)),
+            _ => Err(Error::Usage(format!(
+                "{repo:?} is not a pack repository (expected OWNER/REPO on GitHub, or hf:OWNER/NAME on Hugging Face)"
+            ))),
+        }
     }
+}
+
+/// `OWNER/REPO` (GitHub) or `hf:OWNER/NAME` (Hugging Face): a pack repository name.
+pub fn validate_repo(repo: &str) -> Result<()> {
+    RepoSource::parse(repo).map(|_| ())
 }
 
 /// `OWNER/REPO/PACK[@VERSION]`.
@@ -472,18 +504,26 @@ pub struct PackRef {
 
 impl PackRef {
     pub fn parse(text: &str) -> Result<Self> {
-        let bad = || Error::Usage(format!("{text:?} is not a pack reference (expected OWNER/REPO/PACK[@VERSION])"));
+        let bad = || {
+            Error::Usage(format!(
+                "{text:?} is not a pack reference (expected OWNER/REPO/PACK[@VERSION], or hf:OWNER/NAME/PACK[@VERSION])"
+            ))
+        };
         let (path, version) = match text.trim().split_once('@') {
             Some((p, v)) if !v.is_empty() => (p, Some(v.to_string())),
             Some(_) => return Err(bad()),
             None => (text.trim(), None),
+        };
+        let (hf, path) = match path.strip_prefix(HF_REPO_PREFIX) {
+            Some(rest) => (HF_REPO_PREFIX, rest),
+            None => ("", path),
         };
         let mut parts = path.split('/');
         let (Some(owner), Some(repo), Some(name), None) = (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(bad());
         };
-        let repo = format!("{owner}/{repo}");
+        let repo = format!("{hf}{owner}/{repo}");
         validate_repo(&repo).map_err(|_| bad())?;
         if !is_pack_name(name) {
             return Err(bad());
@@ -656,6 +696,7 @@ mod tests {
             hf("revision = \"../x\"\n"),
             hf("repo_type = \"space\"\n"),
             hf("").replace("AutowareFoundation/carla-packs", "no-owner"),
+            hf("").replace("AutowareFoundation/carla-packs", "hf:AutowareFoundation/carla-packs"),
             hf("").replace("huggingface", "gcs"),
             manifest("").replace("[storage]", "[storage]\ntype = \"huggingface\""), // S3 keys on it
         ] {
@@ -704,7 +745,15 @@ mod tests {
         );
         assert_eq!(r.to_string(), "tier4/carla-packs/Town01Pack@1.2.0");
         assert_eq!(PackRef::parse("o/r/P").unwrap().version, None);
-        for bad in ["o/r", "o/r/P@", "o/r/P/x", "o/../P", "o/r/1P", "o r/x/P"] {
+        let hf = PackRef::parse("hf:AutowareFoundation/carla-packs/Town01Pack").unwrap();
+        assert_eq!(hf.repo, "hf:AutowareFoundation/carla-packs");
+        assert_eq!(hf.to_string(), "hf:AutowareFoundation/carla-packs/Town01Pack");
+        assert_eq!(RepoSource::parse(&hf.repo).unwrap(), RepoSource::HuggingFace("AutowareFoundation/carla-packs"));
+        assert_eq!(RepoSource::parse("o/r").unwrap(), RepoSource::GitHub("o/r"));
+        for bad in ["hf:o", "hf:/r", "gh:o/r", "HF:o/r/x"] {
+            assert!(RepoSource::parse(bad).is_err(), "{bad}");
+        }
+        for bad in ["o/r", "o/r/P@", "o/r/P/x", "o/../P", "o/r/1P", "o r/x/P", "hf:o/P", "hf:o/r/P/x"] {
             assert!(PackRef::parse(bad).is_err(), "{bad}");
         }
     }
