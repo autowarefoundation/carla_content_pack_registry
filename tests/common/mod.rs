@@ -80,6 +80,26 @@ pub fn mini_pack_version(version: &str, extra: &[(&str, Member)]) -> Vec<u8> {
     targz(&members)
 }
 
+pub const VEHICLES: &[u8] =
+    br#"{"Vehicles": [{"Make": "Acme", "Model": "Rover", "NumberOfWheels": 4, "BaseType": "car",
+    "Class": "/MiniPack/Blueprints/Vehicles/Rover/BP_Rover.BP_Rover_C"}]}"#;
+
+/// A well-formed MiniPack `version` providing the map MiniTown and the vehicle
+/// `vehicle.acme.rover` (its `Content/Config/Vehicles.json`).
+pub fn vehicle_pack(version: &str) -> Vec<u8> {
+    let m = manifest(
+        "MiniPack",
+        version,
+        &[("Content/Paks/Linux/MiniPack-Linux.pak", PAK), ("Content/Config/Vehicles.json", VEHICLES)],
+    );
+    targz(&[
+        ("MiniPack/", Member::Dir),
+        ("MiniPack/carla-pack.json", Member::File(&m)),
+        ("MiniPack/Content/Paks/Linux/MiniPack-Linux.pak", Member::File(PAK)),
+        ("MiniPack/Content/Config/Vehicles.json", Member::File(VEHICLES)),
+    ])
+}
+
 pub fn mini_pack(extra: &[(&str, Member)]) -> Vec<u8> {
     mini_pack_version("1.0.0", extra)
 }

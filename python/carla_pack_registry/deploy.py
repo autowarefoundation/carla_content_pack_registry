@@ -3,7 +3,7 @@
 The access check, download, checksum and archive checks are done by the Rust core
 (``Client.install``); this module adds the CARLA side through the ``carla.Client``
 content pack API (``get_available_maps`` / ``get_content_packs`` /
-``mount_content_pack`` / ``unmount_content_pack``). ``carla`` itself is not imported:
+``mount_content_pack`` / ``unmount_content_pack``, and the world's blueprint library). ``carla`` itself is not imported:
 pass your client (the official one or ``typesafe_carla.carla``).
 """
 
@@ -15,7 +15,7 @@ from typing import Any, Union
 from ._core import CarlaPackError, Client
 
 Release = Union[str, "dict[str, Any]"]
-"""A reference ``OWNER/REPO/PACK[@VERSION]`` or a release from ``Client.resolve`` / ``find_map``."""
+"""A reference ``OWNER/REPO/PACK[@VERSION]`` or a release from ``Client.resolve`` / ``find_map`` / ``find_vehicle``."""
 
 
 def deploy_pack(
@@ -44,8 +44,8 @@ def deploy_pack(
     content is in use; then nothing is installed: load another map or restart).
     ``client`` defaults to ``Client()``.
 
-    Returns the installed pack: {name, version, base_release, platform, maps, path, bytes,
-    already_installed, mounted}.
+    Returns the installed pack: {name, version, base_release, platform, maps, vehicles, path,
+    bytes, already_installed, mounted}.
     """
     client = client or Client()
     if isinstance(release, str):
@@ -100,6 +100,54 @@ def ensure_map(
             "map_unavailable",
         )
     return pack
+
+
+def ensure_vehicle(
+    carla_client: Any,
+    vehicle_id: str,
+    packs_dir: str | os.PathLike[str],
+    *,
+    repos: list[str] | None = None,
+    base_release: str | None = None,
+    platform: str | None = None,
+    sha256: str | None = None,
+    client: Client | None = None,
+) -> dict[str, Any] | None:
+    """Makes the vehicle blueprint ``vehicle_id`` (``vehicle.<make>.<model>``) available on
+    the server behind ``carla_client``.
+
+    Returns ``None`` when the server's blueprint library already has it. Otherwise finds the
+    newest pack adding it in ``repos`` (default: CARLA_PACK_REPOS / ``carla-pack repo add``)
+    that the current GitHub user can read, installs it into ``packs_dir`` and mounts it, and
+    returns the installed pack (see :func:`deploy_pack`). ``sha256`` pins the exact pack, as
+    a lock file would. A mounted pack's vehicles are in the blueprint library at once, so
+    ``world.get_blueprint_library().find(vehicle_id)`` then works without reloading the world.
+    """
+    wanted = _vehicle_id(vehicle_id)
+    if _has_blueprint(carla_client, wanted):
+        return None
+    client = client or Client()
+    release = client.find_vehicle(wanted, repos, base_release=base_release, platform=platform, sha256=sha256)
+    pack = deploy_pack(release, packs_dir, carla_client=carla_client, base_release=base_release, client=client)
+    pack["ref"] = release["ref"]
+    pack["sha256"] = release["sha256"]
+    if not _has_blueprint(carla_client, wanted):
+        raise CarlaPackError(
+            f"{release['ref']} was mounted but the server's blueprint library still has no {wanted}",
+            "vehicle_unavailable",
+        )
+    return pack
+
+
+def _vehicle_id(vehicle_id: str) -> str:
+    """The blueprint id CARLA uses: lower case, ``vehicle.`` first."""
+    wanted = vehicle_id.strip().lower()
+    return wanted if wanted.startswith("vehicle.") else "vehicle." + wanted
+
+
+def _has_blueprint(carla_client: Any, blueprint_id: str) -> bool:
+    library = carla_client.get_world().get_blueprint_library()
+    return any(bp.id == blueprint_id for bp in library)
 
 
 def _short(name: str) -> str:

@@ -285,7 +285,6 @@ impl Client {
     /// search list). Repositories the token cannot read are skipped; if nothing is found,
     /// the error says which ones were.
     pub fn find_map(&self, map: &str, repos: Option<&[String]>, filter: &Filter) -> Result<Release> {
-        let repos = repos.unwrap_or(&self.repos);
         let short = |m: &str| m.rsplit('/').next().unwrap_or(m).to_string();
         let wanted = short(map);
         let provides = |p: &PackEntry| {
@@ -293,6 +292,33 @@ impl Client {
                 || (filter.assets && p.formats.keys().any(|x| short(x) == wanted));
             named && filter.matches_map(p, &wanted)
         };
+        self.find_providing(&format!("map {wanted}"), repos, filter, provides)
+    }
+
+    /// The newest release adding the vehicle blueprint `vehicle` (`vehicle.<make>.<model>`;
+    /// `<make>.<model>` and any letter case also work) in `repos` (default: the client's
+    /// search list), as the releases' vehicle index names it. Repositories the token cannot
+    /// read are skipped; if nothing is found, the error says which ones were.
+    pub fn find_vehicle(&self, vehicle: &str, repos: Option<&[String]>, filter: &Filter) -> Result<Release> {
+        let wanted = crate::vehicles::normalize(vehicle);
+        if !crate::vehicles::is_vehicle_id(&wanted) {
+            return Err(Error::Usage(format!("{vehicle:?} is not a vehicle blueprint id (vehicle.<make>.<model>)")));
+        }
+        let provides = |p: &PackEntry| p.vehicles.iter().any(|v| v.eq_ignore_ascii_case(&wanted)) && filter.matches(p);
+        self.find_providing(&format!("vehicle {wanted}"), repos, filter, provides)
+    }
+
+    /// The newest release in `repos` (default: the client's search list) that `provides`
+    /// accepts: pinned in the cache, among the cached releases offline, or else from the
+    /// repositories' manifests.
+    fn find_providing(
+        &self,
+        what: &str,
+        repos: Option<&[String]>,
+        filter: &Filter,
+        provides: impl Fn(&PackEntry) -> bool,
+    ) -> Result<Release> {
+        let repos = repos.unwrap_or(&self.repos);
         // Offline with no repositories listed, any cached pack will do.
         let searched = |r: &Release| {
             (repos.is_empty() || repos.iter().any(|x| x.eq_ignore_ascii_case(&r.repo))) && provides(&r.pack)
@@ -302,8 +328,8 @@ impl Client {
         }
         if self.offline {
             let candidates = self.cached_releases().into_iter().filter(|r| searched(r)).collect();
-            return select(candidates, |r| &r.pack, &format!("map {wanted}"))
-                .map_err(|_| self.offline_error(&format!("no cached pack provides map {wanted}")));
+            return select(candidates, |r| &r.pack, what)
+                .map_err(|_| self.offline_error(&format!("no cached pack provides {what}")));
         }
         if repos.is_empty() {
             return Err(Error::Usage(
@@ -323,7 +349,7 @@ impl Client {
             };
             candidates.extend(m.packs.into_iter().filter(&provides).map(|pack| Release { repo: repo.clone(), pack }));
         }
-        select(candidates, |r| &r.pack, &format!("map {wanted}")).map_err(|e| match e {
+        select(candidates, |r| &r.pack, what).map_err(|e| match e {
             Error::NotFound(msg) if !unreadable.is_empty() => {
                 Error::NotFound(format!("{msg}; not readable: {}", unreadable.join(", ")))
             }
@@ -479,6 +505,12 @@ impl Client {
         crate::formats::of_tarball(&self.fetch(release)?)
     }
 
+    /// The vehicles `release` adds to the blueprint library (its `Vehicles.json`), read
+    /// from its tarball (fetched once into the cache).
+    pub fn vehicles(&self, release: &Release) -> Result<Vec<crate::vehicles::Vehicle>> {
+        crate::vehicles::of_tarball(&self.fetch(release)?)
+    }
+
     /// The local path of `map` in `format` in `release`, unpacked in the cache: the
     /// format's file or folder, or with `file` one of a folder's files by role.
     pub fn map_data(&self, release: &Release, map: &str, format: &str, file: Option<&str>) -> Result<PathBuf> {
@@ -575,8 +607,19 @@ pub fn plan_publish(manifest_path: &Path, tarball: &Path, opts: &PublishOptions)
             .ok_or_else(|| Error::Usage("the tarball has no usable file name; pass a key".into()))?
             .to_string(),
     };
+    // The indexes come from one pass over the tarball, however large it is.
+    let mut members = pack::read_members(
+        tarball,
+        &[pack::MANIFEST_NAME, crate::formats::ASSET_FILE, crate::vehicles::VEHICLES_FILE],
+    )?;
+    let formats = crate::formats::from_parts(
+        members.get(pack::MANIFEST_NAME).map(Vec::as_slice).unwrap_or_default(),
+        members.get(crate::formats::ASSET_FILE).map(Vec::as_slice),
+    )?;
+    let vehicles = crate::vehicles::from_optional(members.remove(crate::vehicles::VEHICLES_FILE).as_deref())?;
     let entry = PackEntry {
         maps: pm.map_names(),
+        vehicles: crate::vehicles::index(&vehicles),
         name: pm.name,
         version: pm.version,
         base_release: pm.base_release,
@@ -586,7 +629,7 @@ pub fn plan_publish(manifest_path: &Path, tarball: &Path, opts: &PublishOptions)
         size: fs::metadata(tarball)?.len(),
         description: opts.description.clone(),
         yanked: false,
-        formats: crate::formats::index(&crate::formats::of_tarball(tarball)?),
+        formats: crate::formats::index(&formats),
     };
     debug_assert!(is_sha256(&entry.sha256));
     check_new_entry(&manifest, &entry)?;

@@ -2,7 +2,7 @@
 //! is checked against its own `carla-pack.json` and moved into a packs directory a CARLA
 //! server mounts from (`<package>/Linux/CarlaUnreal/Packs`, `-carla-packs=<dir>` or
 //! `carla.Client.mount_content_pack`).
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -49,6 +49,8 @@ pub struct InstalledPack {
     pub base_release: String,
     pub platform: String,
     pub maps: Vec<String>,
+    /// The vehicle blueprint ids its `Content/Config/Vehicles.json` adds (`vehicle.<make>.<model>`).
+    pub vehicles: Vec<String>,
     /// `<packs_dir>/<name>`: the folder to pass to `mount_content_pack`.
     pub path: PathBuf,
     /// Size of the tarball.
@@ -83,6 +85,7 @@ pub fn installed(packs_dir: &Path, expected: &Expected<'_>) -> Option<InstalledP
         && m.platform.eq_ignore_ascii_case(expected.platform))
     .then(|| InstalledPack {
         maps: m.map_names(),
+        vehicles: installed_vehicles(&dir),
         name: m.name,
         version: m.version,
         base_release: m.base_release,
@@ -161,6 +164,7 @@ fn install_tarball(
     fs::rename(&top, &target)?;
     Ok(InstalledPack {
         maps: manifest.map_names(),
+        vehicles: installed_vehicles(&target),
         name: manifest.name,
         version: manifest.version,
         base_release: manifest.base_release,
@@ -169,6 +173,44 @@ fn install_tarball(
         bytes: 0,
         already_installed: false,
     })
+}
+
+/// The vehicle ids of an installed (verified) pack; a catalog the server cannot read
+/// either adds none.
+fn installed_vehicles(dir: &Path) -> Vec<String> {
+    crate::vehicles::of_dir(dir).map(|v| crate::vehicles::index(&v)).unwrap_or_default()
+}
+
+/// The members `wanted` (paths relative to the pack folder) of a pack tarball, read in one
+/// pass without unpacking the rest; those it does not hold are absent from the result.
+pub fn read_members(tarball: &Path, wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(fs::File::open(tarball)?)));
+    let mut found = BTreeMap::new();
+    for entry in archive.entries().map_err(|e| bad_archive(tarball, e))? {
+        let mut entry = entry.map_err(|e| bad_archive(tarball, e))?;
+        if !matches!(entry.header().entry_type(), tar::EntryType::Regular | tar::EntryType::Continuous) {
+            continue;
+        }
+        let path = entry.path().map_err(|e| bad_archive(tarball, e))?.into_owned();
+        let parts: Vec<String> = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        let Some((_, rest)) = parts.split_first() else { continue };
+        let rel = rest.join("/");
+        if wanted.contains(&rel.as_str()) && !found.contains_key(&rel) {
+            let mut raw = Vec::new();
+            entry.read_to_end(&mut raw).map_err(|e| bad_archive(tarball, e))?;
+            found.insert(rel, raw);
+            if found.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Reads `<top>/carla-pack.json` out of a pack tarball without unpacking the rest

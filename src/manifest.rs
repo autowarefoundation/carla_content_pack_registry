@@ -38,6 +38,7 @@
 //! sha256 = "…"
 //! size = 123456
 //! maps = ["Town01_Opt"]
+//! vehicles = ["vehicle.acme.rover"]  # written by publish, from Content/Config/Vehicles.json
 //! ```
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -370,6 +371,11 @@ pub struct PackEntry {
     pub size: u64,
     #[serde(default)]
     pub maps: Vec<String>,
+    /// The vehicle blueprint ids (`vehicle.<make>.<model>`) the pack adds, from its
+    /// `Content/Config/Vehicles.json`; what a vehicle search looks at. Written by
+    /// `publish`; a release published before has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vehicles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Withdrawn: never selected unless pinned by SHA-256.
@@ -444,6 +450,12 @@ impl PackEntry {
         }
         if !is_sha256(&self.sha256) {
             return Err(format!("{} {}: sha256 must be 64 lower-case hex digits", self.name, self.version));
+        }
+        if let Some(v) = self.vehicles.iter().find(|v| !crate::vehicles::is_vehicle_id(v)) {
+            return Err(format!(
+                "{} {}: {v:?} is not a vehicle blueprint id (vehicle.<make>.<model>, lower case)",
+                self.name, self.version
+            ));
         }
         Ok(())
     }

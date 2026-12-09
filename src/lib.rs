@@ -22,6 +22,7 @@ pub mod s3;
 pub mod sigv4;
 pub mod store;
 pub mod time;
+pub mod vehicles;
 
 #[cfg(feature = "python")]
 mod python;

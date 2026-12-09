@@ -60,8 +60,13 @@ def _filters(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _release(client: Client, args: argparse.Namespace) -> dict[str, Any]:
-    """`target` is OWNER/REPO/PACK[@VERSION], or a CARLA map name with --map."""
-    if args.map:
+    """`target` is OWNER/REPO/PACK[@VERSION], a CARLA map name with --map, or a vehicle
+    blueprint id with --vehicle."""
+    if getattr(args, "map", False) and getattr(args, "vehicle", False):
+        raise CliError("--map and --vehicle cannot be used together")
+    if getattr(args, "vehicle", False):
+        return client.find_vehicle(args.target, **_filters(args))
+    if getattr(args, "map", False):
         return client.find_map(args.target, **_filters(args))
     return client.resolve(args.target, **_filters(args))
 
@@ -218,9 +223,12 @@ def cmd_ls(args: argparse.Namespace) -> int:
                     ", ".join(r["maps"]) + (" (yanked)" if r.get("yanked") else ""),
                 ]
                 + ([_format_names(r)] if args.formats else [])
+                + ([", ".join(r.get("vehicles", [])) or "-"] if args.vehicles else [])
                 for r in releases
             ],
-            ["PACK", "BASE RELEASE", "PLATFORM", "SIZE", "MAPS"] + (["FORMATS"] if args.formats else []),
+            ["PACK", "BASE RELEASE", "PLATFORM", "SIZE", "MAPS"]
+            + (["FORMATS"] if args.formats else [])
+            + (["VEHICLES"] if args.vehicles else []),
             "(no packs)",
         )
         for e in errors:
@@ -231,7 +239,12 @@ def cmd_ls(args: argparse.Namespace) -> int:
 
 
 def cmd_find(args: argparse.Namespace) -> int:
-    r = _client(args).find_map(args.map_name, **_filters(args), format=args.format, assets=args.assets)
+    if args.vehicle:
+        if args.format or args.assets:
+            raise CliError("--format and --assets search maps, not vehicles")
+        r = _client(args).find_vehicle(args.name, **_filters(args))
+    else:
+        r = _client(args).find_map(args.name, **_filters(args), format=args.format, assets=args.assets)
     _out(args, r, lambda: print(f"{r['ref']}  ({r['base_release']}, {r['platform']}, {_size(r['size'])})"))
     return 0
 
@@ -270,6 +283,19 @@ def cmd_formats(args: argparse.Namespace) -> int:
         if args.map_name in (None, name)
     ]
     _out(args, formats, lambda: _table(rows, ["MAP", "FORMAT", "TYPE", "FROM", "PATH"], "(no map data)"))
+    return 0
+
+
+def cmd_vehicles(args: argparse.Namespace) -> int:
+    local = _local_pack(args.target)
+    if local is not None:
+        vehicles = _core.pack_vehicles(local)
+    else:
+        client = _client(args)
+        vehicles = client.vehicles(_release(client, args))
+    rows = [[v["id"], v.get("base_type") or "-", str(v.get("number_of_wheels") or "-"), v.get("class") or "-"]
+            for v in vehicles]
+    _out(args, vehicles, lambda: _table(rows, ["BLUEPRINT", "TYPE", "WHEELS", "CLASS"], "(no vehicles)"))
     return 0
 
 
@@ -323,6 +349,8 @@ def cmd_install(args: argparse.Namespace) -> int:
         verb = "already installed" if pack["already_installed"] else "installed"
         print(f"{verb}: {release['ref']} ({pack['base_release']}) -> {pack['path']}")
         print(f"  maps: {', '.join(pack['maps']) or '-'}")
+        if pack.get("vehicles"):
+            print(f"  vehicles: {', '.join(pack['vehicles'])}")
         if pack["mounted"]:
             print(f"  mounted on {args.mount}")
         else:
@@ -364,6 +392,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
         print(f"  key    : {entry['key']}")
         print(f"  sha256 : {entry['sha256']}")
         print(f"  maps   : {', '.join(entry['maps']) or '-'}")
+        print(f"  vehicles: {', '.join(entry.get('vehicles', [])) or '-'}")
         print(f"\nCommit and push {args.manifest} to publish it.")
 
     _out(args, entry, human)
@@ -410,8 +439,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     def selection(s: Any, map_target: bool = True) -> None:
         if map_target:
-            s.add_argument("target", help="OWNER/REPO/PACK[@VERSION], or a CARLA map name with --map")
+            s.add_argument(
+                "target",
+                help="OWNER/REPO/PACK[@VERSION], a CARLA map name with --map, or a vehicle blueprint id with --vehicle",
+            )
             s.add_argument("--map", action="store_true", help="TARGET is a map name: use the newest pack providing it")
+            s.add_argument(
+                "--vehicle", action="store_true",
+                help="TARGET is a vehicle blueprint id (vehicle.<make>.<model>): use the newest pack adding it",
+            )
         s.add_argument("--base-release", help="only packs built for this CARLA base release (e.g. carla-0.10.0-Linux)")
         s.add_argument("--platform", help="only packs for this platform (e.g. Linux)")
         s.add_argument("--sha256", help="only this exact artifact (as pinned in a lock file)")
@@ -448,8 +484,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("ls", "list the packs of a repository (default: every listed repository)", cmd_ls)
     s.add_argument("repo", nargs="?", metavar="OWNER/REPO")
     s.add_argument("--formats", action="store_true", help="also show the map data formats each release is indexed by")
-    s = add("find", "which pack provides a CARLA map", cmd_find)
-    s.add_argument("map_name")
+    s.add_argument("--vehicles", action="store_true", help="also show the vehicle blueprints each release adds")
+    s = add("find", "which pack provides a CARLA map (or, with --vehicle, a vehicle blueprint)", cmd_find)
+    s.add_argument("name", help="a CARLA map name, or a vehicle blueprint id (vehicle.<make>.<model>) with --vehicle")
+    s.add_argument("--vehicle", action="store_true", help="NAME is a vehicle blueprint id")
     selection(s, map_target=False)
     s.add_argument("--format", help="only packs carrying the map in this data format (lanelet2, autoware, sumo, ...)")
     s.add_argument(
@@ -460,6 +498,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("target", help="OWNER/REPO/PACK[@VERSION], a map name with --map, or a pack folder or tarball")
     s.add_argument("--map", action="store_true", help="TARGET is a map name: use the newest pack providing it")
     s.add_argument("--map-name", help="only this map of the pack")
+    selection(s, map_target=False)
+    s = add("vehicles", "list the vehicle blueprints a pack adds (its Content/Config/Vehicles.json)", cmd_vehicles)
+    s.add_argument(
+        "target",
+        help="OWNER/REPO/PACK[@VERSION], a map name with --map, a vehicle blueprint id with --vehicle, "
+        "or a pack folder or tarball",
+    )
+    s.add_argument("--map", action="store_true", help="TARGET is a map name: use the newest pack providing it")
+    s.add_argument("--vehicle", action="store_true", help="TARGET is a vehicle blueprint id: use the newest pack adding it")
     selection(s, map_target=False)
     s = add("data", "print the local path of a map in a data format (the pack is fetched and unpacked in the cache)", cmd_data)
     s.add_argument("target", help="OWNER/REPO/PACK[@VERSION], a map name with --map, or a pack folder")
