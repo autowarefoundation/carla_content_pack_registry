@@ -10,9 +10,9 @@ pass your client (the official one or ``typesafe_carla.carla``).
 from __future__ import annotations
 
 import os
-from typing import Any, Union
+from typing import Any, Callable, Union
 
-from ._core import CarlaPackError, Client
+from ._core import CarlaPackError, Client, vehicle_id as _vehicle_id
 
 Release = Union[str, "dict[str, Any]"]
 """A reference ``OWNER/REPO/PACK[@VERSION]`` or a release from ``Client.resolve`` / ``find_map`` / ``find_vehicle``."""
@@ -87,19 +87,16 @@ def ensure_map(
     the installed pack (see :func:`deploy_pack`). ``sha256`` pins the exact pack, as a lock
     file would. Then ``carla_client.load_world(map_name)`` works.
     """
-    if _has_map(carla_client, map_name):
-        return None
-    client = client or Client()
-    release = client.find_map(map_name, repos, base_release=base_release, platform=platform, sha256=sha256)
-    pack = deploy_pack(release, packs_dir, carla_client=carla_client, base_release=base_release, client=client)
-    pack["ref"] = release["ref"]
-    pack["sha256"] = release["sha256"]
-    if not _has_map(carla_client, map_name):
-        raise CarlaPackError(
-            f"{release['ref']} was mounted but the server still does not list map {map_name}",
-            "map_unavailable",
-        )
-    return pack
+    return _ensure(
+        carla_client,
+        lambda: _has_map(carla_client, map_name),
+        lambda c: c.find_map(map_name, repos, base_release=base_release, platform=platform, sha256=sha256),
+        packs_dir,
+        base_release,
+        client,
+        f"the server still does not list map {map_name}",
+        "map_unavailable",
+    )
 
 
 def ensure_vehicle(
@@ -124,25 +121,39 @@ def ensure_vehicle(
     ``world.get_blueprint_library().find(vehicle_id)`` then works without reloading the world.
     """
     wanted = _vehicle_id(vehicle_id)
-    if _has_blueprint(carla_client, wanted):
+    return _ensure(
+        carla_client,
+        lambda: _has_blueprint(carla_client, wanted),
+        lambda c: c.find_vehicle(wanted, repos, base_release=base_release, platform=platform, sha256=sha256),
+        packs_dir,
+        base_release,
+        client,
+        f"the server's blueprint library still has no {wanted}",
+        "vehicle_unavailable",
+    )
+
+
+def _ensure(
+    carla_client: Any,
+    present: Callable[[], bool],
+    find: Callable[[Client], dict[str, Any]],
+    packs_dir: str | os.PathLike[str],
+    base_release: str | None,
+    client: Client | None,
+    still_missing: str,
+    code: str,
+) -> dict[str, Any] | None:
+    """None when ``present()``; otherwise deploys the release ``find`` picks and checks again."""
+    if present():
         return None
     client = client or Client()
-    release = client.find_vehicle(wanted, repos, base_release=base_release, platform=platform, sha256=sha256)
+    release = find(client)
     pack = deploy_pack(release, packs_dir, carla_client=carla_client, base_release=base_release, client=client)
     pack["ref"] = release["ref"]
     pack["sha256"] = release["sha256"]
-    if not _has_blueprint(carla_client, wanted):
-        raise CarlaPackError(
-            f"{release['ref']} was mounted but the server's blueprint library still has no {wanted}",
-            "vehicle_unavailable",
-        )
+    if not present():
+        raise CarlaPackError(f"{release['ref']} was mounted but {still_missing}", code)
     return pack
-
-
-def _vehicle_id(vehicle_id: str) -> str:
-    """The blueprint id CARLA uses: lower case, ``vehicle.`` first."""
-    wanted = vehicle_id.strip().lower()
-    return wanted if wanted.startswith("vehicle.") else "vehicle." + wanted
 
 
 def _has_blueprint(carla_client: Any, blueprint_id: str) -> bool:

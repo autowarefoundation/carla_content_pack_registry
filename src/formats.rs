@@ -184,7 +184,12 @@ pub fn of_tarball(tarball: &Path) -> Result<MapFormats> {
     let manifest = found
         .get(MANIFEST_NAME)
         .ok_or_else(|| Error::Pack(format!("{} holds no <Pack>/{MANIFEST_NAME}", tarball.display())))?;
-    from_parts(manifest, found.get(ASSET_FILE).map(Vec::as_slice))
+    from_parts(&manifest.data, found.get(ASSET_FILE).map(|m| m.data.as_slice()))
+}
+
+/// The formats of a pack folder or a pack tarball.
+pub fn of_path(pack: &Path) -> Result<MapFormats> {
+    if pack.is_dir() { of_dir(pack) } else { of_tarball(pack) }
 }
 
 /// Each map's format names: what a repository manifest indexes a release by.

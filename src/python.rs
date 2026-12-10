@@ -273,14 +273,21 @@ impl Client {
 /// paths relative to the pack folder.
 #[pyfunction]
 fn map_formats<'py>(py: Python<'py>, pack: PathBuf) -> PyResult<Bound<'py, PyAny>> {
-    call(py, || if pack.is_dir() { crate::formats::of_dir(&pack) } else { crate::formats::of_tarball(&pack) })
+    call(py, || crate::formats::of_path(&pack))
 }
 
 /// The vehicles a pack folder or pack tarball adds to the blueprint library:
 /// `[{id, make, model, class, base_type, number_of_wheels}]`.
 #[pyfunction]
 fn pack_vehicles<'py>(py: Python<'py>, pack: PathBuf) -> PyResult<Bound<'py, PyAny>> {
-    call(py, || if pack.is_dir() { crate::vehicles::of_dir(&pack) } else { crate::vehicles::of_tarball(&pack) })
+    call(py, || crate::vehicles::of_path(&pack))
+}
+
+/// `vehicle` as the blueprint id CARLA uses (`vehicle.<make>.<model>`, lower case;
+/// `vehicle.` is added when missing); an error when it cannot be one.
+#[pyfunction]
+fn vehicle_id(vehicle: &str) -> PyResult<String> {
+    crate::vehicles::blueprint_id_of(vehicle).map_err(to_py)
 }
 
 /// The local path of `map` in `format` in the pack folder `pack`; with `file`, one of a
@@ -424,6 +431,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(map_formats, m)?)?;
     m.add_function(wrap_pyfunction!(map_data, m)?)?;
     m.add_function(wrap_pyfunction!(pack_vehicles, m)?)?;
+    m.add_function(wrap_pyfunction!(vehicle_id, m)?)?;
     m.add_function(wrap_pyfunction!(rclone_settings, m)?)?;
     Ok(())
 }

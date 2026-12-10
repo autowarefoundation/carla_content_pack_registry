@@ -25,10 +25,12 @@ pub const VEHICLES_FILE: &str = "Content/Config/Vehicles.json";
 /// Every vehicle blueprint id starts with this.
 pub const PREFIX: &str = "vehicle.";
 
-/// One vehicle of a pack's catalog.
+/// One vehicle of a pack's catalog (read from its PascalCase keys).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "PascalCase"))]
 pub struct Vehicle {
     /// The blueprint id, `vehicle.<make>.<model>` in lower case.
+    #[serde(skip_deserializing)]
     pub id: String,
     pub make: String,
     pub model: String,
@@ -45,20 +47,7 @@ pub struct Vehicle {
 #[serde(rename_all = "PascalCase")]
 struct Catalog {
     #[serde(default)]
-    vehicles: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Entry {
-    make: String,
-    model: String,
-    #[serde(default)]
-    class: String,
-    #[serde(default)]
-    base_type: String,
-    #[serde(default)]
-    number_of_wheels: Option<u32>,
+    vehicles: Vec<Vehicle>,
 }
 
 /// The blueprint id CARLA gives the vehicle `make` `model`.
@@ -71,6 +60,16 @@ pub fn blueprint_id(make: &str, model: &str) -> String {
 pub fn normalize(wanted: &str) -> String {
     let id = wanted.trim().to_lowercase();
     if id.starts_with(PREFIX) { id } else { format!("{PREFIX}{id}") }
+}
+
+/// [`normalize`]d `wanted`, or a usage error when it cannot be a blueprint id.
+pub fn blueprint_id_of(wanted: &str) -> Result<String> {
+    let id = normalize(wanted);
+    if is_vehicle_id(&id) {
+        Ok(id)
+    } else {
+        Err(Error::Usage(format!("{wanted:?} is not a vehicle blueprint id (vehicle.<make>.<model>)")))
+    }
 }
 
 /// Whether `id` can be a vehicle blueprint id: `vehicle.<make>.<model>`, lower case.
@@ -87,22 +86,14 @@ pub fn from_json(raw: &[u8]) -> Result<Vec<Vehicle>> {
     let catalog: Catalog =
         serde_json::from_slice(raw).map_err(|e| Error::Pack(format!("invalid {VEHICLES_FILE}: {e}")))?;
     let mut out: Vec<Vehicle> = Vec::new();
-    for e in catalog.vehicles {
-        let id = blueprint_id(&e.make, &e.model);
-        if !is_vehicle_id(&id) {
+    for mut vehicle in catalog.vehicles {
+        vehicle.id = blueprint_id(&vehicle.make, &vehicle.model);
+        if !is_vehicle_id(&vehicle.id) {
             return Err(Error::Pack(format!(
                 "{VEHICLES_FILE}: make {:?} and model {:?} do not make a blueprint id",
-                e.make, e.model
+                vehicle.make, vehicle.model
             )));
         }
-        let vehicle = Vehicle {
-            id,
-            make: e.make,
-            model: e.model,
-            class: e.class,
-            base_type: e.base_type,
-            number_of_wheels: e.number_of_wheels,
-        };
         match out.iter_mut().find(|v| v.id == vehicle.id) {
             Some(v) => *v = vehicle,
             None => out.push(vehicle),
@@ -123,15 +114,20 @@ pub fn of_dir(dir: &Path) -> Result<Vec<Vehicle>> {
 
 /// The vehicles of the pack `tarball`, read out of it without unpacking the rest.
 pub fn of_tarball(tarball: &Path) -> Result<Vec<Vehicle>> {
-    let mut found = crate::pack::read_members(tarball, &[VEHICLES_FILE])?;
-    from_optional(found.remove(VEHICLES_FILE).as_deref())
+    let found = crate::pack::read_members(tarball, &[VEHICLES_FILE])?;
+    from_optional(found.get(VEHICLES_FILE).map(|m| m.data.as_slice()))
 }
 
-/// The blueprint ids of `vehicles`: what a repository manifest indexes a release by.
+/// The vehicles of a pack folder or a pack tarball.
+pub fn of_path(pack: &Path) -> Result<Vec<Vehicle>> {
+    if pack.is_dir() { of_dir(pack) } else { of_tarball(pack) }
+}
+
+/// The blueprint ids of `vehicles` (unique, from [`from_json`]), sorted: what a
+/// repository manifest indexes a release by.
 pub fn index(vehicles: &[Vehicle]) -> Vec<String> {
     let mut ids: Vec<String> = vehicles.iter().map(|v| v.id.clone()).collect();
     ids.sort();
-    ids.dedup();
     ids
 }
 
@@ -167,6 +163,8 @@ mod tests {
         assert_eq!(normalize("vehicle.acme.rover"), "vehicle.acme.rover");
         assert_eq!(normalize(" Acme.Rover "), "vehicle.acme.rover");
         assert!(is_vehicle_id("vehicle.acme.rover") && is_vehicle_id("vehicle.a.b.c"));
+        assert_eq!(blueprint_id_of("Acme.Rover").unwrap(), "vehicle.acme.rover");
+        assert_eq!(blueprint_id_of("rover").unwrap_err().code(), "usage");
         for bad in ["acme.rover", "vehicle.acme", "vehicle..rover", "vehicle.acme.", "vehicle.Acme.rover"] {
             assert!(!is_vehicle_id(bad), "{bad}");
         }

@@ -300,11 +300,8 @@ impl Client {
     /// search list), as the releases' vehicle index names it. Repositories the token cannot
     /// read are skipped; if nothing is found, the error says which ones were.
     pub fn find_vehicle(&self, vehicle: &str, repos: Option<&[String]>, filter: &Filter) -> Result<Release> {
-        let wanted = crate::vehicles::normalize(vehicle);
-        if !crate::vehicles::is_vehicle_id(&wanted) {
-            return Err(Error::Usage(format!("{vehicle:?} is not a vehicle blueprint id (vehicle.<make>.<model>)")));
-        }
-        let provides = |p: &PackEntry| p.vehicles.iter().any(|v| v.eq_ignore_ascii_case(&wanted)) && filter.matches(p);
+        let wanted = crate::vehicles::blueprint_id_of(vehicle)?;
+        let provides = |p: &PackEntry| p.vehicles.contains(&wanted) && filter.matches(p);
         self.find_providing(&format!("vehicle {wanted}"), repos, filter, provides)
     }
 
@@ -598,7 +595,16 @@ pub struct PublishPlan {
 /// name, version, base release and platform. Nothing is changed.
 pub fn plan_publish(manifest_path: &Path, tarball: &Path, opts: &PublishOptions) -> Result<PublishPlan> {
     let manifest = read_manifest_file(manifest_path)?.1;
-    let pm = pack::read_manifest(tarball)?;
+    // The manifest and the indexes come from one pass over the tarball, however large it is.
+    let members = pack::read_members(
+        tarball,
+        &[pack::MANIFEST_NAME, crate::formats::ASSET_FILE, crate::vehicles::VEHICLES_FILE],
+    )?;
+    let data = |rel: &str| members.get(rel).map(|m| m.data.as_slice());
+    let pm = pack::built_manifest(tarball, members.get(pack::MANIFEST_NAME))?;
+    let formats =
+        crate::formats::from_parts(data(pack::MANIFEST_NAME).unwrap_or_default(), data(crate::formats::ASSET_FILE))?;
+    let vehicles = crate::vehicles::from_optional(data(crate::vehicles::VEHICLES_FILE))?;
     let key = match &opts.key {
         Some(k) => k.clone(),
         None => tarball
@@ -607,16 +613,6 @@ pub fn plan_publish(manifest_path: &Path, tarball: &Path, opts: &PublishOptions)
             .ok_or_else(|| Error::Usage("the tarball has no usable file name; pass a key".into()))?
             .to_string(),
     };
-    // The indexes come from one pass over the tarball, however large it is.
-    let mut members = pack::read_members(
-        tarball,
-        &[pack::MANIFEST_NAME, crate::formats::ASSET_FILE, crate::vehicles::VEHICLES_FILE],
-    )?;
-    let formats = crate::formats::from_parts(
-        members.get(pack::MANIFEST_NAME).map(Vec::as_slice).unwrap_or_default(),
-        members.get(crate::formats::ASSET_FILE).map(Vec::as_slice),
-    )?;
-    let vehicles = crate::vehicles::from_optional(members.remove(crate::vehicles::VEHICLES_FILE).as_deref())?;
     let entry = PackEntry {
         maps: pm.map_names(),
         vehicles: crate::vehicles::index(&vehicles),
