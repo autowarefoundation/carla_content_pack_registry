@@ -2,7 +2,8 @@
 //!
 //! `$CARLA_PACK_CONFIG_DIR/config.json` (default: the OS config directory, e.g.
 //! `~/.config/carla-pack/`), readable only by the user on Unix: the saved login and the
-//! pack repositories searched by map name.
+//! pack repositories searched by map name. The built-in repositories
+//! ([`DEFAULT_REPOS`]) are searched too unless removed.
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::manifest::validate_repo;
+use crate::manifest::{DEFAULT_REPOS, validate_repo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -25,6 +26,13 @@ pub struct Store {
     pub login: Option<Login>,
     #[serde(default)]
     pub repos: Vec<String>,
+    /// Built-in repositories the user removed (`carla-pack repo rm`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_defaults: Vec<String>,
+}
+
+fn is_default(repo: &str) -> bool {
+    DEFAULT_REPOS.iter().any(|d| d.eq_ignore_ascii_case(repo))
 }
 
 pub fn config_dir() -> Result<PathBuf> {
@@ -83,9 +91,15 @@ impl Store {
         Ok(())
     }
 
-    /// Adds a repository to search; returns false when it was already there.
+    /// Adds a repository to search; returns false when it was already there. A built-in
+    /// repository is only taken off the removed list.
     pub fn add_repo(&mut self, repo: &str) -> Result<bool> {
         validate_repo(repo)?;
+        if is_default(repo) {
+            let before = self.removed_defaults.len();
+            self.removed_defaults.retain(|r| !r.eq_ignore_ascii_case(repo));
+            return Ok(self.removed_defaults.len() != before);
+        }
         if self.repos.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
             return Ok(false);
         }
@@ -93,19 +107,50 @@ impl Store {
         Ok(true)
     }
 
+    /// Stops searching a repository; a built-in one is remembered as removed.
     pub fn remove_repo(&mut self, repo: &str) -> bool {
         let before = self.repos.len();
         self.repos.retain(|r| !r.eq_ignore_ascii_case(repo));
+        if is_default(repo) && !self.removed_defaults.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
+            self.removed_defaults.push(repo.to_string());
+            return true;
+        }
         self.repos.len() != before
     }
 
-    /// Repositories searched by map name: `CARLA_PACK_REPOS` (comma-separated), else the saved list.
-    pub fn search_repos(&self) -> Vec<String> {
-        match std::env::var("CARLA_PACK_REPOS").ok().filter(|s| !s.trim().is_empty()) {
-            Some(list) => list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
-            None => self.repos.clone(),
+    /// The built-in repositories searched: `CARLA_PACK_DEFAULT_REPOS` (comma-separated;
+    /// `none`, or empty where the platform allows it, for none), else [`DEFAULT_REPOS`] less
+    /// those removed with `carla-pack repo rm`. (Windows cannot hold an empty variable.)
+    pub fn default_repos(&self) -> Vec<String> {
+        match std::env::var("CARLA_PACK_DEFAULT_REPOS") {
+            Ok(list) if list.trim().eq_ignore_ascii_case("none") => Vec::new(),
+            Ok(list) => split_list(&list),
+            Err(_) => DEFAULT_REPOS
+                .iter()
+                .filter(|d| !self.removed_defaults.iter().any(|r| r.eq_ignore_ascii_case(d)))
+                .map(|d| d.to_string())
+                .collect(),
         }
     }
+
+    /// Repositories searched by map name: `CARLA_PACK_REPOS` (comma-separated), else the
+    /// saved list; then the built-in ones ([`Store::default_repos`]).
+    pub fn search_repos(&self) -> Vec<String> {
+        let mut repos = match std::env::var("CARLA_PACK_REPOS").ok().filter(|s| !s.trim().is_empty()) {
+            Some(list) => split_list(&list),
+            None => self.repos.clone(),
+        };
+        for d in self.default_repos() {
+            if !repos.iter().any(|r| r.eq_ignore_ascii_case(&d)) {
+                repos.push(d);
+            }
+        }
+        repos
+    }
+}
+
+fn split_list(list: &str) -> Vec<String> {
+    list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
 /// A GitHub token and where it came from.
@@ -137,4 +182,22 @@ pub fn find_token(store: &Store) -> Option<Token> {
     let out = Command::new("gh").args(["auth", "token"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let value = String::from_utf8(out.stdout).ok()?.trim().to_string();
     (out.status.success() && !value.is_empty()).then_some(Token { value, source: "gh auth token" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_repositories_can_be_removed_and_added_back() {
+        let aw = DEFAULT_REPOS[0];
+        let mut s = Store::default();
+        assert!(!s.add_repo(aw).unwrap()); // already searched
+        assert!(s.add_repo("tier4/carla-packs").unwrap());
+        assert!(s.remove_repo(&aw.to_ascii_uppercase().replace("HF:", "hf:")));
+        assert!(!s.remove_repo(aw));
+        assert_eq!(s.repos, ["tier4/carla-packs"]);
+        assert!(s.add_repo(aw).unwrap());
+        assert!(s.removed_defaults.is_empty() && s.repos == ["tier4/carla-packs"]);
+    }
 }

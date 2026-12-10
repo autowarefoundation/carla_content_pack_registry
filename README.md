@@ -13,7 +13,9 @@ carla-pack ──(1) GitHub API: read carla-packs.toml ────────�
   the manifest `carla-packs.toml` and the read-only storage key stored in a Release. Anyone else just gets a 404 from GitHub.
   Who receives the packs is decided directly by Read permission on that repository (users / teams / organizations).
 - **Files are downloaded directly from S3-compatible storage** (Cloudflare R2, AWS S3, MinIO, SeaweedFS, etc.).
-  Packs that anyone may have can also live in a **public Hugging Face Hub repository** (no key, anonymous download).
+  Packs that anyone may have can also live in a **public Hugging Face Hub repository** (no key, anonymous download),
+  with their list there too (`hf:OWNER/NAME`, no GitHub needed). **The Autoware Foundation's `hf:AutowareFoundation/carla-packs` is built in**:
+  it is searched by every client from the start, with no token and no `repo add`.
 - Inside a Google Workspace, packs can also live on a **Google Drive shared drive**, read through [rclone](https://rclone.org/)
   with each user's own Google account: the drive's sharing decides who may download them, on top of the (private) pack repository
   ([docs/pack-repository.md](docs/pack-repository.md#google-drive-shared-drive-read-through-rclone)).
@@ -32,6 +34,7 @@ pip install carla-pack-registry   # during development, see "Development"
 gh auth login                     # the GitHub CLI's token is used as is (GH_TOKEN / GITHUB_TOKEN / carla-pack login also work)
 carla-pack whoami
 carla-pack repo add tier4/carla-packs     # repositories searched by map name (CARLA_PACK_REPOS also works)
+carla-pack repo ls                        # also shows the built-in hf:AutowareFoundation/carla-packs
 
 carla-pack ls                             # packs in the repositories you can read
 carla-pack find NishishinjukuMap          # packs containing that map
@@ -44,7 +47,7 @@ carla-pack pull tier4/carla-packs/NishishinjukuPack -o ./downloads              
 The PyPI distribution is `carla-pack-registry`, the Python module is `carla_pack_registry` and the command is `carla-pack`
 (it does not clash with CARLA's own `Util/ContentPacks/carla_pack.py` in the same environment).
 
-A pack is referred to as `OWNER/REPO/PACK[@VERSION]`. Without a version the latest is used (narrowed with `--base-release` / `--platform`);
+A pack is referred to as `OWNER/REPO/PACK[@VERSION]` (`hf:OWNER/NAME/PACK[@VERSION]` for a pack repository on Hugging Face). Without a version the latest is used (narrowed with `--base-release` / `--platform`);
 `--sha256` pins it to that artifact (for lock files).
 
 ### From Python (in a scenario library)
@@ -153,7 +156,8 @@ map_data("/opt/carla/CarlaUnreal/Packs/RoadgenHighwayPack", "RoadgenHighway", "o
 | Item | How |
 | --- | --- |
 | GitHub token | in order: `CARLA_PACK_TOKEN` → `GH_TOKEN` → `GITHUB_TOKEN` → the one saved by `carla-pack login` → `gh auth token` |
-| Repositories to search | `--repo` (repeatable), `CARLA_PACK_REPOS` (comma-separated), `carla-pack repo add` |
+| Repositories to search | `--repo` (repeatable), `CARLA_PACK_REPOS` (comma-separated), `carla-pack repo add`; then the built-in `hf:AutowareFoundation/carla-packs` (`carla-pack repo rm` it, or `CARLA_PACK_DEFAULT_REPOS` to replace the built-in list; `none` for none). `--repo` and `Client(repos=[...])` search exactly what they name |
+| Hugging Face Hub | `CARLA_PACK_HF_ENDPOINT`, else `HF_ENDPOINT` (a mirror); default `https://huggingface.co` |
 | Offline (cache only) | `--offline`, `CARLA_PACK_OFFLINE=1` |
 | Where settings are saved | `CARLA_PACK_CONFIG_DIR` (default `~/.config/carla-pack/config.json`, permissions 600) |
 | GitHub Enterprise Server | `CARLA_PACK_GITHUB_API` (e.g. `https://ghe.example.com/api/v3`) |

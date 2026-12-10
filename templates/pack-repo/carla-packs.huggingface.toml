@@ -5,6 +5,11 @@
 # pack repository on GitHub may be public too, and no credential workflow is needed.
 # For packs that must stay private, use an S3-compatible bucket instead
 # (carla-packs.toml in this directory).
+#
+# This file can also sit at the root of the Hugging Face dataset itself, with no GitHub
+# repository: users then name it hf:OWNER/NAME (hf:AutowareFoundation/carla-packs is
+# searched by every client by default). Publish the list with
+#   hf upload AutowareFoundation/carla-packs carla-packs.toml carla-packs.toml --repo-type dataset
 schema = 1
 
 [storage]

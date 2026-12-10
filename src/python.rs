@@ -78,7 +78,8 @@ impl Client {
 impl Client {
     /// `token`: a GitHub token; default CARLA_PACK_TOKEN / GH_TOKEN / GITHUB_TOKEN / the saved
     /// login / `gh auth token`. `repos`: repositories searched by map name; default
-    /// CARLA_PACK_REPOS / the saved list. `offline`: use only the cache (never contact
+    /// CARLA_PACK_REPOS / the saved list, then the built-in ones (the Autoware Foundation's
+    /// `hf:AutowareFoundation/carla-packs`). `offline`: use only the cache (never contact
     /// GitHub or the storage); default CARLA_PACK_OFFLINE.
     #[new]
     #[pyo3(signature = (token=None, repos=None, offline=None))]
@@ -385,6 +386,13 @@ fn saved_repos() -> PyResult<Vec<String>> {
     Ok(Store::load().map_err(to_py)?.repos)
 }
 
+/// The built-in repositories searched (CARLA_PACK_DEFAULT_REPOS, `none` for none, else the built-in list
+/// less those removed with `carla-pack repo rm`).
+#[pyfunction]
+fn default_repos() -> PyResult<Vec<String>> {
+    Ok(Store::load().map_err(to_py)?.default_repos())
+}
+
 /// Returns false when the repository was already saved.
 #[pyfunction]
 fn add_repo(repo: &str) -> PyResult<bool> {
@@ -426,6 +434,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(save_login, m)?)?;
     m.add_function(wrap_pyfunction!(remove_login, m)?)?;
     m.add_function(wrap_pyfunction!(saved_repos, m)?)?;
+    m.add_function(wrap_pyfunction!(default_repos, m)?)?;
     m.add_function(wrap_pyfunction!(add_repo, m)?)?;
     m.add_function(wrap_pyfunction!(remove_repo, m)?)?;
     m.add_function(wrap_pyfunction!(map_formats, m)?)?;

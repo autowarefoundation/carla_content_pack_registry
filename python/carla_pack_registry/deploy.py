@@ -82,8 +82,9 @@ def ensure_map(
     """Makes the CARLA map ``map_name`` available on the server behind ``carla_client``.
 
     Returns ``None`` when the server already has it. Otherwise finds the newest pack
-    providing it in ``repos`` (default: CARLA_PACK_REPOS / ``carla-pack repo add``) that the
-    current GitHub user can read, installs it into ``packs_dir`` and mounts it, and returns
+    providing it in ``repos`` (default: CARLA_PACK_REPOS / ``carla-pack repo add``, then the
+    built-in ``hf:AutowareFoundation/carla-packs``) that the current GitHub user can read,
+    installs it into ``packs_dir`` and mounts it, and returns
     the installed pack (see :func:`deploy_pack`). ``sha256`` pins the exact pack, as a lock
     file would. Then ``carla_client.load_world(map_name)`` works.
     """

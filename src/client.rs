@@ -1,4 +1,5 @@
-//! The client: find a pack in a GitHub repository the user can read, download it from the
+//! The client: find a pack in a GitHub repository the user can read (or in a public pack
+//! repository on the Hugging Face Hub, `hf:OWNER/NAME`), download it from the
 //! repository's storage (an S3-compatible bucket, a public Hugging Face repository, or a
 //! Google Drive read through rclone), verify it and install it.
 use std::collections::HashMap;
@@ -15,8 +16,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::github::{GitHub, Vended};
 use crate::manifest::{
-    AccessMode, CredentialMode, Filter, HfStorage, Manifest, PackEntry, PackRef, RcloneStorage, Storage, StorageConfig,
-    is_sha256, select, validate_repo,
+    AccessMode, CredentialMode, Filter, HfStorage, Manifest, PackEntry, PackRef, RcloneStorage, RepoSource, Storage,
+    StorageConfig, is_sha256, select, validate_repo,
 };
 use crate::pack::{self, Expected, InstallOptions, InstalledPack};
 use crate::rclone::Rclone;
@@ -84,6 +85,7 @@ pub struct Client {
     credentials: Mutex<HashMap<String, Vended>>,
     rclone: Rclone,
     offline: bool,
+    hf_endpoint: String,
 }
 
 /// Everything a [`Client`] reads from the environment, for embedding and tests.
@@ -97,6 +99,8 @@ pub struct ClientOptions {
     pub rclone: Rclone,
     /// Use only the cache: never contact GitHub or the storage (`CARLA_PACK_OFFLINE`).
     pub offline: bool,
+    /// The Hugging Face Hub `hf:` pack repositories are read from ([`crate::hf::default_endpoint`]).
+    pub hf_endpoint: String,
 }
 
 impl Client {
@@ -116,6 +120,7 @@ impl Client {
             cache_dir: store::cache_dir()?,
             rclone: Rclone::from_env(),
             offline: offline.unwrap_or_else(store::offline_from_env),
+            hf_endpoint: crate::hf::default_endpoint(),
         })
     }
 
@@ -134,6 +139,7 @@ impl Client {
             credentials: Mutex::default(),
             rclone: opts.rclone,
             offline: opts.offline,
+            hf_endpoint: opts.hf_endpoint.trim_end_matches('/').to_string(),
         })
     }
 
@@ -172,9 +178,10 @@ impl Client {
     }
 
     /// `carla-packs.toml` of `repo`, read once per client. Fails with `NoAccess` when the
-    /// token cannot read the repository: this is the access check.
+    /// token cannot read the repository: this is the access check. An `hf:` repository is
+    /// read anonymously from the Hugging Face Hub (`StorageNoAccess` when it is not there).
     pub fn manifest(&self, repo: &str) -> Result<Manifest> {
-        validate_repo(repo)?;
+        let source = RepoSource::parse(repo)?;
         if self.offline {
             return Err(self.offline_error(&format!("reading the pack list of {repo}")));
         }
@@ -182,13 +189,16 @@ impl Client {
         if let Some(m) = self.manifests.lock().unwrap().get(&key) {
             return Ok(m.clone());
         }
-        let m = self.github.manifest(repo).map_err(|e| match e {
-            Error::NoAccess(what) if self.github.has_token() => Error::NoAccess(what),
-            Error::NoAccess(what) => {
-                Error::Unauthenticated(format!("{what} is not public and no GitHub token was found"))
-            }
-            e => e,
-        })?;
+        let m = match source {
+            RepoSource::HuggingFace(path) => crate::hf::manifest(&self.http, &self.hf_endpoint, path)?,
+            RepoSource::GitHub(_) => self.github.manifest(repo).map_err(|e| match e {
+                Error::NoAccess(what) if self.github.has_token() => Error::NoAccess(what),
+                Error::NoAccess(what) => {
+                    Error::Unauthenticated(format!("{what} is not public and no GitHub token was found"))
+                }
+                e => e,
+            })?,
+        };
         self.manifests.lock().unwrap().insert(key, m.clone());
         Ok(m)
     }
@@ -282,8 +292,8 @@ impl Client {
     }
 
     /// The newest release providing the CARLA map `map` in `repos` (default: the client's
-    /// search list). Repositories the token cannot read are skipped; if nothing is found,
-    /// the error says which ones were.
+    /// search list). Repositories the token cannot read (and `hf:` ones that are not on the
+    /// Hub) are skipped; if nothing is found, the error says which ones were.
     pub fn find_map(&self, map: &str, repos: Option<&[String]>, filter: &Filter) -> Result<Release> {
         let short = |m: &str| m.rsplit('/').next().unwrap_or(m).to_string();
         let wanted = short(map);
@@ -338,7 +348,7 @@ impl Client {
         for repo in repos {
             let m = match self.manifest(repo) {
                 Ok(m) => m,
-                Err(e @ (Error::NoAccess(_) | Error::Unauthenticated(_))) => {
+                Err(e @ (Error::NoAccess(_) | Error::Unauthenticated(_) | Error::StorageNoAccess(_))) => {
                     unreadable.push(format!("{repo} ({})", e.code()));
                     continue;
                 }

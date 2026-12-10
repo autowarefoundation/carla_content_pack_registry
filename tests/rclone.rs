@@ -78,6 +78,7 @@ impl World {
             cache_dir: self.dir.path().join("cache"),
             rclone,
             offline: false,
+            hf_endpoint: "http://127.0.0.1:9".into(),
         })
         .unwrap()
     }

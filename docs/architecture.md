@@ -29,6 +29,11 @@ User's carla-pack / Python                    GitHub                          S3
 7. Install into <packs_dir>/<name> → (optional) carla.Client.mount_content_pack
 ```
 
+A pack repository on the Hugging Face Hub (`hf:OWNER/NAME`, such as the built-in `hf:AutowareFoundation/carla-packs`)
+replaces step 1 with an anonymous `GET https://huggingface.co/datasets/OWNER/NAME/resolve/main/carla-packs.toml`
+(the Hub answers 401 for a dataset that does not exist: skipped in a map search, `storage_no_access` otherwise),
+and has no step 3: its storage must be public.
+
 With Google Drive storage (`type = "rclone"`), steps 3 and 4 are replaced by rclone, run as a child process with the
 user's own Google credentials (their rclone remote, or a service account in CI); nothing is vended through GitHub:
 
