@@ -1,4 +1,4 @@
-"""deploy_pack / ensure_map: the CARLA side (mount / unmount order) with fake clients.
+"""deploy_pack / ensure_map / ensure_vehicle: the CARLA side (mount / unmount order) with fake clients.
 Downloads and archive checks are covered by the Rust tests and test_e2e.py."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from carla_pack_registry import CarlaPackError, deploy_pack, ensure_map
+from carla_pack_registry import CarlaPackError, deploy_pack, ensure_map, ensure_vehicle
 
 RELEASE = {
     "repo": "tier4/carla-packs",
@@ -35,6 +35,10 @@ class FakeClient:
         self.log.append(("find_map", map_name))
         return RELEASE
 
+    def find_vehicle(self, vehicle_id: str, repos: Any = None, **filters: Any) -> dict[str, Any]:
+        self.log.append(("find_vehicle", vehicle_id))
+        return RELEASE
+
     def install(self, release: dict[str, Any], packs_dir: str, base_release: Any = None, force: bool = False) -> dict[str, Any]:
         self.log.append(("install", release["name"]))
         self.installs.append({"force": force, "packs_dir": packs_dir})
@@ -51,6 +55,19 @@ class FakeClient:
 
 
 @dataclass
+class Blueprint:
+    id: str
+
+
+class FakeWorld:
+    def __init__(self, carla: "FakeCarla") -> None:
+        self.carla = carla
+
+    def get_blueprint_library(self) -> list[Blueprint]:
+        return [Blueprint(i) for i in self.carla.blueprints]
+
+
+@dataclass
 class PackInfo:
     name: str
     mounted: bool
@@ -63,6 +80,10 @@ class FakeCarla:
         self.packs = packs or []
         self.in_use = in_use
         self.maps = ["/Game/Carla/Maps/Town10HD_Opt"]
+        self.blueprints = ["vehicle.tesla.model3"]
+
+    def get_world(self) -> FakeWorld:
+        return FakeWorld(self)
 
     def get_available_maps(self) -> list[str]:
         return self.maps
@@ -79,6 +100,7 @@ class FakeCarla:
     def mount_content_pack(self, path: str) -> PackInfo:
         self.log.append(("mount", path))
         self.maps = self.maps + ["/Town01Pack/Maps/Town01_Opt"]
+        self.blueprints = self.blueprints + ["vehicle.acme.rover"]
         return PackInfo("Town01Pack", True, ["Town01_Opt"])
 
 
@@ -137,3 +159,21 @@ def test_ensure_map_fails_when_the_mounted_pack_does_not_provide_the_map(log):
     with pytest.raises(CarlaPackError) as e:
         ensure_map(carla, "Town99", "/srv/packs", client=FakeClient(log))
     assert e.value.args[1] == "map_unavailable"
+
+
+def test_ensure_vehicle(log):
+    carla = FakeCarla(log)
+    client = FakeClient(log)
+    assert ensure_vehicle(carla, "vehicle.tesla.model3", "/srv/packs", client=client) is None
+    assert log == []
+    pack = ensure_vehicle(carla, "Acme.Rover", "/srv/packs", client=client)
+    assert pack is not None and (pack["ref"], pack["sha256"]) == (RELEASE["ref"], RELEASE["sha256"])
+    assert log == [("find_vehicle", "vehicle.acme.rover"), ("install", "Town01Pack"), ("mount", "/srv/packs/Town01Pack")]
+    assert ensure_vehicle(carla, "vehicle.acme.rover", "/srv/packs", client=client) is None
+
+
+def test_ensure_vehicle_fails_when_the_mounted_pack_does_not_add_it(log):
+    carla = FakeCarla(log)
+    with pytest.raises(CarlaPackError) as e:
+        ensure_vehicle(carla, "vehicle.acme.hauler", "/srv/packs", client=FakeClient(log))
+    assert e.value.args[1] == "vehicle_unavailable"

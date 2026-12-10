@@ -152,6 +152,39 @@ impl Client {
         to_object(py, &view(&r))
     }
 
+    /// The newest release adding the vehicle blueprint `vehicle_id` (`vehicle.<make>.<model>`;
+    /// `<make>.<model>` and any letter case also work), as the releases' vehicle index
+    /// names it.
+    #[pyo3(signature = (vehicle_id, repos=None, base_release=None, platform=None, sha256=None))]
+    fn find_vehicle<'py>(
+        &self,
+        py: Python<'py>,
+        vehicle_id: &str,
+        repos: Option<Vec<String>>,
+        base_release: Option<String>,
+        platform: Option<String>,
+        sha256: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let f = filter(base_release, platform, sha256);
+        let r = py.detach(|| self.inner.find_vehicle(vehicle_id, repos.as_deref(), &f)).map_err(to_py)?;
+        to_object(py, &view(&r))
+    }
+
+    /// The vehicles the release adds to the blueprint library, from its `Vehicles.json`:
+    /// `[{id, make, model, class, base_type, number_of_wheels}]`.
+    #[pyo3(signature = (release, base_release=None, platform=None, sha256=None))]
+    fn vehicles<'py>(
+        &self,
+        py: Python<'py>,
+        release: &Bound<'py, PyAny>,
+        base_release: Option<String>,
+        platform: Option<String>,
+        sha256: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let r = self.release(py, release, filter(base_release, platform, sha256))?;
+        call(py, || self.inner.vehicles(&r))
+    }
+
     /// Downloads into the cache (verified) and returns the tarball's path.
     #[pyo3(signature = (release, base_release=None, platform=None, sha256=None))]
     fn fetch(
@@ -241,7 +274,21 @@ impl Client {
 /// paths relative to the pack folder.
 #[pyfunction]
 fn map_formats<'py>(py: Python<'py>, pack: PathBuf) -> PyResult<Bound<'py, PyAny>> {
-    call(py, || if pack.is_dir() { crate::formats::of_dir(&pack) } else { crate::formats::of_tarball(&pack) })
+    call(py, || crate::formats::of_path(&pack))
+}
+
+/// The vehicles a pack folder or pack tarball adds to the blueprint library:
+/// `[{id, make, model, class, base_type, number_of_wheels}]`.
+#[pyfunction]
+fn pack_vehicles<'py>(py: Python<'py>, pack: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    call(py, || crate::vehicles::of_path(&pack))
+}
+
+/// `vehicle` as the blueprint id CARLA uses (`vehicle.<make>.<model>`, lower case;
+/// `vehicle.` is added when missing); an error when it cannot be one.
+#[pyfunction]
+fn vehicle_id(vehicle: &str) -> PyResult<String> {
+    crate::vehicles::blueprint_id_of(vehicle).map_err(to_py)
 }
 
 /// The local path of `map` in `format` in the pack folder `pack`; with `file`, one of a
@@ -392,6 +439,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(remove_repo, m)?)?;
     m.add_function(wrap_pyfunction!(map_formats, m)?)?;
     m.add_function(wrap_pyfunction!(map_data, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_vehicles, m)?)?;
+    m.add_function(wrap_pyfunction!(vehicle_id, m)?)?;
     m.add_function(wrap_pyfunction!(rclone_settings, m)?)?;
     Ok(())
 }

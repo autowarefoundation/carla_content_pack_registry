@@ -202,7 +202,7 @@ carla-pack publish ~/build/NishishinjukuPack-1.2.0-carla-0.10.0-Linux.tar.gz
 git commit -am "NishishinjukuPack 1.2.0" && git push            # (a PR if the branch is protected)
 ```
 
-- Name, version, base release, platform and maps are read from `carla-pack.json`, the SHA-256 and size are computed, and a `[[pack]]` is appended (existing comments are kept).
+- Name, version, base release, platform and maps are read from `carla-pack.json`, the vehicle blueprint ids from `Content/Config/Vehicles.json` (if the pack has one), the SHA-256 and size are computed, and a `[[pack]]` is appended (existing comments are kept).
 - If the same `(name, version, base_release, platform)` already exists, it is refused. **Do not change a published release** (to change its contents, bump the version).
 - Files over 64 MiB are sent as a multipart upload (64 MiB parts by default, changed with `--part-size-mib`). Packs of several GB to hundreds of GB can be published as is (the limit is S3 / R2's 10,000 parts, and the part size is raised automatically). Each part is retried on failure; if it still fails, the upload is aborted and nothing is appended to the manifest.
 - If the file was already uploaded with another tool (`aws s3 cp` / `rclone`, etc.), `--no-upload` only appends.

@@ -531,3 +531,60 @@ fn cached_packs_are_used_without_the_network() {
     fs::write(w.dir.path().join("cache/blobs").join(format!("{sha}.tar.gz")), b"x").unwrap();
     assert_eq!(off.find_map("MiniTown", None, &Filter::default()).unwrap_err().code(), "offline");
 }
+
+#[test]
+fn finds_vehicles_by_blueprint_id() {
+    let w = World::new();
+    let manifest = w.dir.path().join("carla-packs.toml");
+    fs::write(&manifest, w.manifest_text("anonymous", &[("1.0.0", &mini_pack(&[]))])).unwrap();
+    let body = vehicle_pack("2.0.0");
+    let tarball = w.dir.path().join("MiniPack-2.0.0-carla-0.10.0-Linux.tar.gz");
+    fs::write(&tarball, &body).unwrap();
+
+    // publish indexes the vehicles of the pack's Vehicles.json.
+    let entry = publish(&manifest, &tarball, &PublishOptions::default(), None).unwrap();
+    assert_eq!(entry.vehicles, ["vehicle.acme.rover"]);
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("vehicles = [\"vehicle.acme.rover\"]"), "{text}");
+
+    let served = w.github.mock(|when, then| {
+        when.method(GET).path(format!("/repos/{REPO}/contents/carla-packs.toml"));
+        then.status(200).body(&text);
+    });
+    let object = w.storage.mock(|when, then| {
+        when.method(GET).path(format!("/{BUCKET}/packs/MiniPack-2.0.0-carla-0.10.0-Linux.tar.gz"));
+        then.status(200).body(body.clone());
+    });
+    let c = w.client(Some(TOKEN), &[REPO]);
+    for name in ["vehicle.acme.rover", "Acme.Rover", "VEHICLE.ACME.ROVER"] {
+        assert_eq!(
+            c.find_vehicle(name, None, &Filter::default()).unwrap().reference(),
+            "tier4/carla-packs/MiniPack@2.0.0"
+        );
+    }
+    match c.find_vehicle("vehicle.acme.hauler", None, &Filter::default()) {
+        Err(Error::NotFound(msg)) => assert!(msg.contains("vehicle.acme.hauler"), "{msg}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(c.find_vehicle("rover", None, &Filter::default()).unwrap_err().code(), "usage");
+
+    let release = c.find_vehicle("vehicle.acme.rover", None, &Filter::default()).unwrap();
+    let vehicles = c.vehicles(&release).unwrap();
+    assert_eq!((vehicles.len(), vehicles[0].make.as_str(), vehicles[0].number_of_wheels), (1, "Acme", Some(4)));
+    let pack = c.install(&release, &w.packs(), &InstallOptions::default()).unwrap();
+    assert_eq!(pack.vehicles, ["vehicle.acme.rover"]);
+    assert_eq!((served.calls(), object.calls()), (1, 1));
+
+    // Offline, the cached release is found by its vehicle too.
+    let off = w.offline_client(&[]);
+    assert_eq!(off.find_vehicle("acme.rover", None, &Filter::default()).unwrap(), release);
+    assert_eq!(off.find_vehicle("vehicle.acme.hauler", None, &Filter::default()).unwrap_err().code(), "offline");
+}
+
+#[test]
+fn a_manifest_with_a_bad_vehicle_id_is_refused() {
+    let w = World::new();
+    let text = w.manifest_text("anonymous", &[("1.0.0", &mini_pack(&[]))]) + "vehicles = [\"Acme Rover\"]\n";
+    let e = carla_pack_registry::manifest::Manifest::parse(&text, "t").unwrap_err();
+    assert!(e.to_string().contains("not a vehicle blueprint id"), "{e}");
+}

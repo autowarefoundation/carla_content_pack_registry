@@ -5,13 +5,18 @@ read-only storage credentials as a release asset; reading both with your own Git
 token is the access check, and the pack is then downloaded straight from the bucket.
 The access check, download, verification and installation are implemented in Rust
 (``carla_pack_registry._core``); this package adds the ``carla-pack`` command and the
-CARLA side (``deploy_pack``, ``ensure_map``).
+CARLA side (``deploy_pack``, ``ensure_map``, ``ensure_vehicle``).
 
     from carla_pack_registry import Client, ensure_map
 
     ensure_map(carla_client, "NishishinjukuMap", "/opt/carla/Linux/CarlaUnreal/Packs",
                repos=["tier4/carla-packs"])
     carla_client.load_world("NishishinjukuMap")
+
+A vehicle blueprint a pack adds (its ``Content/Config/Vehicles.json``) is found the same way:
+
+    ensure_vehicle(carla_client, "vehicle.acme.rover", "/opt/carla/Linux/CarlaUnreal/Packs")
+    bp = carla_client.get_world().get_blueprint_library().find("vehicle.acme.rover")
 
 A pack's map data by format, without a CARLA server: the standard formats every pack
 names in its ``carla-pack.json`` (``opendrive``, ``navmesh``, ``traffic_manager``,
@@ -27,8 +32,8 @@ names in its ``carla-pack.json`` (``opendrive``, ``navmesh``, ``traffic_manager`
     map_data(pack_dir, "RoadgenHighway", "autoware", file="pointcloud_map")
 """
 
-from ._core import CarlaPackError, Client, __version__, map_data, map_formats
-from .deploy import deploy_pack, ensure_map
+from ._core import CarlaPackError, Client, __version__, map_data, map_formats, pack_vehicles
+from .deploy import deploy_pack, ensure_map, ensure_vehicle
 from .publish import publish
 
 __all__ = [
@@ -37,7 +42,9 @@ __all__ = [
     "__version__",
     "deploy_pack",
     "ensure_map",
+    "ensure_vehicle",
     "map_data",
     "map_formats",
+    "pack_vehicles",
     "publish",
 ]

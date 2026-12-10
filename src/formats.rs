@@ -24,10 +24,8 @@
 //! refused.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufReader, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -182,35 +180,16 @@ pub fn of_dir(dir: &Path) -> Result<MapFormats> {
 
 /// The formats of the pack `tarball`, read out of it without unpacking the rest.
 pub fn of_tarball(tarball: &Path) -> Result<MapFormats> {
-    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(fs::File::open(tarball)?)));
-    let mut manifest = None;
-    let mut asset = None;
-    let bad = |e: std::io::Error| Error::Pack(format!("{} is not a readable pack archive: {e}", tarball.display()));
-    for entry in archive.entries().map_err(bad)? {
-        let mut entry = entry.map_err(bad)?;
-        let path = entry.path().map_err(bad)?.into_owned();
-        let parts: Vec<String> = path
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect();
-        let Some((_, rest)) = parts.split_first() else { continue };
-        let rel = rest.join("/");
-        if rel == MANIFEST_NAME || rel == ASSET_FILE {
-            let mut raw = Vec::new();
-            entry.read_to_end(&mut raw)?;
-            if rel == MANIFEST_NAME {
-                manifest = Some(raw);
-            } else {
-                asset = Some(raw);
-            }
-        }
-    }
-    let manifest =
-        manifest.ok_or_else(|| Error::Pack(format!("{} holds no <Pack>/{MANIFEST_NAME}", tarball.display())))?;
-    from_parts(&manifest, asset.as_deref())
+    let found = crate::pack::read_members(tarball, &[MANIFEST_NAME, ASSET_FILE])?;
+    let manifest = found
+        .get(MANIFEST_NAME)
+        .ok_or_else(|| Error::Pack(format!("{} holds no <Pack>/{MANIFEST_NAME}", tarball.display())))?;
+    from_parts(&manifest.data, found.get(ASSET_FILE).map(|m| m.data.as_slice()))
+}
+
+/// The formats of a pack folder or a pack tarball.
+pub fn of_path(pack: &Path) -> Result<MapFormats> {
+    if pack.is_dir() { of_dir(pack) } else { of_tarball(pack) }
 }
 
 /// Each map's format names: what a repository manifest indexes a release by.

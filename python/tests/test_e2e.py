@@ -19,15 +19,15 @@ import pytest
 boto3 = pytest.importorskip("boto3")
 moto_server = pytest.importorskip("moto.server")
 
-from carla_pack_registry import CarlaPackError, Client, deploy_pack, ensure_map  # noqa: E402
+from carla_pack_registry import CarlaPackError, Client, deploy_pack, ensure_map, ensure_vehicle  # noqa: E402
 
 from .conftest import ALICE, REPO, _vend  # noqa: E402
-from .packs import big_pack, mini_pack  # noqa: E402
+from .packs import big_pack, mini_pack, vehicle_pack  # noqa: E402
 
 
-def _publish(w: dict[str, Any], version: str = "1.0.0") -> dict[str, Any]:
+def _publish(w: dict[str, Any], version: str = "1.0.0", body: bytes | None = None) -> dict[str, Any]:
     tarball = w["tmp"] / f"MiniPack-{version}-carla-0.10.0-Linux.tar.gz"
-    tarball.write_bytes(mini_pack(version))
+    tarball.write_bytes(body if body is not None else mini_pack(version))
     publisher = w["s3"]["keys"]["publisher"]
     w["monkeypatch"].setenv("CARLA_PACK_UPLOAD_ACCESS_KEY_ID", publisher["access_key_id"])
     w["monkeypatch"].setenv("CARLA_PACK_UPLOAD_SECRET_ACCESS_KEY", publisher["secret_access_key"])
@@ -129,7 +129,13 @@ class FakeCarla:
 
     def __init__(self) -> None:
         self.maps = ["/Game/Carla/Maps/Town10HD_Opt"]
+        self.blueprints = ["vehicle.tesla.model3"]
         self.mounted: dict[str, list[str]] = {}
+
+    def get_world(self) -> Any:
+        ids = list(self.blueprints)
+        library = [type("B", (), {"id": i}) for i in ids]
+        return type("W", (), {"get_blueprint_library": lambda _self: library})()
 
     def get_available_maps(self) -> list[str]:
         return self.maps
@@ -142,6 +148,10 @@ class FakeCarla:
         manifest = json.loads((Path(path) / "carla-pack.json").read_text())
         self.mounted[name] = [m["name"] for m in manifest["maps"]]
         self.maps = self.maps + [f"/{name}/Maps/{m}" for m in self.mounted[name]]
+        catalog = Path(path) / "Content" / "Config" / "Vehicles.json"
+        if catalog.is_file():
+            vehicles = json.loads(catalog.read_text())["Vehicles"]
+            self.blueprints += [f"vehicle.{v['Make']}.{v['Model']}".lower() for v in vehicles]
         return type("I", (), {"mounted": True, "maps": self.mounted[name]})
 
 
@@ -168,6 +178,40 @@ def test_ensure_map_from_a_scenario_library(world: dict[str, Any]) -> None:
     with pytest.raises(CarlaPackError) as e:
         deploy_pack(f"{REPO}/MiniPack", other, sha256="0" * 64)
     assert e.value.args[1] == "not_found"
+
+
+def test_vehicles_are_found_by_blueprint_id(world: dict[str, Any]) -> None:
+    w = world
+    _publish(w, "1.0.0")
+    entry = _publish(w, "2.0.0", vehicle_pack("2.0.0"))
+    assert entry["vehicles"] == ["vehicle.acme.rover"]
+    assert 'vehicles = ["vehicle.acme.rover"]' in w["manifest"].read_text()
+    _vend(w, "reader")
+    w["monkeypatch"].setenv("CARLA_PACK_TOKEN", ALICE)
+
+    code, out, err = w["run"]("find", "vehicle.acme.rover", "--vehicle", "--repo", REPO)
+    assert code == 0 and out.startswith(f"{REPO}/MiniPack@2.0.0"), err
+    code, out, err = w["run"]("find", "vehicle.acme.hauler", "--vehicle", "--repo", REPO)
+    assert code == 1 and "vehicle.acme.hauler" in err, err
+    code, out, err = w["run"]("ls", REPO, "--vehicles")
+    assert code == 0 and "VEHICLES" in out and "vehicle.acme.rover" in out, err
+    code, out, err = w["run"]("vehicles", "Acme.Rover", "--vehicle", "--repo", REPO)
+    assert code == 0 and "vehicle.acme.rover" in out and "BP_Rover" in out, err
+
+    packs = w["tmp"] / "Packs"
+    code, out, err = w["run"]("--json", "install", "vehicle.acme.rover", "--vehicle", "--repo", REPO, "--packs-dir", str(packs))
+    assert code == 0, err
+    result = json.loads(out)
+    assert (result["ref"], result["vehicles"]) == (f"{REPO}/MiniPack@2.0.0", ["vehicle.acme.rover"])
+    code, out, err = w["run"]("vehicles", str(packs / "MiniPack"))
+    assert code == 0 and "vehicle.acme.rover" in out, err
+
+    # A scenario library: the vehicle is mounted when the server lacks it.
+    w["monkeypatch"].setenv("CARLA_PACK_REPOS", REPO)
+    carla = FakeCarla()
+    assert ensure_vehicle(carla, "vehicle.tesla.model3", packs) is None
+    pack = ensure_vehicle(carla, "vehicle.acme.rover", packs)
+    assert pack is not None and (pack["ref"], pack["mounted"]) == (f"{REPO}/MiniPack@2.0.0", True)
 
 
 def test_large_packs_go_up_in_parts_and_come_back_intact(world: dict[str, Any]) -> None:
