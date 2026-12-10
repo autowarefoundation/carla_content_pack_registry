@@ -339,7 +339,7 @@ fn saved_repos() -> PyResult<Vec<String>> {
     Ok(Store::load().map_err(to_py)?.repos)
 }
 
-/// The built-in repositories searched (CARLA_PACK_DEFAULT_REPOS, else the built-in list
+/// The built-in repositories searched (CARLA_PACK_DEFAULT_REPOS, `none` for none, else the built-in list
 /// less those removed with `carla-pack repo rm`).
 #[pyfunction]
 fn default_repos() -> PyResult<Vec<String>> {

@@ -118,10 +118,12 @@ impl Store {
         self.repos.len() != before
     }
 
-    /// The built-in repositories searched: `CARLA_PACK_DEFAULT_REPOS` (comma-separated; empty
-    /// for none), else [`DEFAULT_REPOS`] less those removed with `carla-pack repo rm`.
+    /// The built-in repositories searched: `CARLA_PACK_DEFAULT_REPOS` (comma-separated;
+    /// `none`, or empty where the platform allows it, for none), else [`DEFAULT_REPOS`] less
+    /// those removed with `carla-pack repo rm`. (Windows cannot hold an empty variable.)
     pub fn default_repos(&self) -> Vec<String> {
         match std::env::var("CARLA_PACK_DEFAULT_REPOS") {
+            Ok(list) if list.trim().eq_ignore_ascii_case("none") => Vec::new(),
             Ok(list) => split_list(&list),
             Err(_) => DEFAULT_REPOS
                 .iter()

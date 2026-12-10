@@ -132,7 +132,7 @@ map_data("/opt/carla/CarlaUnreal/Packs/RoadgenHighwayPack", "RoadgenHighway", "o
 | Item | How |
 | --- | --- |
 | GitHub token | in order: `CARLA_PACK_TOKEN` → `GH_TOKEN` → `GITHUB_TOKEN` → the one saved by `carla-pack login` → `gh auth token` |
-| Repositories to search | `--repo` (repeatable), `CARLA_PACK_REPOS` (comma-separated), `carla-pack repo add`; then the built-in `hf:AutowareFoundation/carla-packs` (`carla-pack repo rm` it, or `CARLA_PACK_DEFAULT_REPOS` to replace the built-in list; empty for none). `--repo` and `Client(repos=[...])` search exactly what they name |
+| Repositories to search | `--repo` (repeatable), `CARLA_PACK_REPOS` (comma-separated), `carla-pack repo add`; then the built-in `hf:AutowareFoundation/carla-packs` (`carla-pack repo rm` it, or `CARLA_PACK_DEFAULT_REPOS` to replace the built-in list; `none` for none). `--repo` and `Client(repos=[...])` search exactly what they name |
 | Hugging Face Hub | `CARLA_PACK_HF_ENDPOINT`, else `HF_ENDPOINT` (a mirror); default `https://huggingface.co` |
 | Offline (cache only) | `--offline`, `CARLA_PACK_OFFLINE=1` |
 | Where settings are saved | `CARLA_PACK_CONFIG_DIR` (default `~/.config/carla-pack/config.json`, permissions 600) |

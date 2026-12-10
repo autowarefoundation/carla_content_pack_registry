@@ -121,7 +121,7 @@ hf upload AutowareFoundation/carla-packs carla-packs.toml carla-packs.toml --rep
 **`hf:AutowareFoundation/carla-packs` is built in**: every client searches it by map name without any setup
 (after `CARLA_PACK_REPOS` / `carla-pack repo add`). Its packs are found and installed with no GitHub token at all.
 Until that dataset exists it is skipped silently. A user can stop searching it with `carla-pack repo rm hf:AutowareFoundation/carla-packs`
-(`repo add` brings it back), and `CARLA_PACK_DEFAULT_REPOS` replaces the built-in list (empty: none).
+(`repo add` brings it back), and `CARLA_PACK_DEFAULT_REPOS` replaces the built-in list (`none`: none).
 
 ### Google Drive (shared drive, read through rclone)
 

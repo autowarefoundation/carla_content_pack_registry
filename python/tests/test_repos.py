@@ -82,5 +82,5 @@ def test_the_autoware_foundation_packs_are_searched_from_the_start(env: Any, mon
     code, out, _ = run("--json", "repo", "ls")
     assert json.loads(out) == [AWF]
 
-    monkeypatch.setenv("CARLA_PACK_DEFAULT_REPOS", "")
+    monkeypatch.setenv("CARLA_PACK_DEFAULT_REPOS", "none")
     assert Client().repos == []
