@@ -36,6 +36,24 @@ def mini_pack(version: str = "1.0.0", extra: dict[str, bytes] | None = None) -> 
     return out.getvalue()
 
 
+VEHICLES = {
+    "Vehicles": [
+        {
+            "Make": "Acme",
+            "Model": "Rover",
+            "Class": "/MiniPack/Blueprints/Vehicles/Rover/BP_Rover.BP_Rover_C",
+            "NumberOfWheels": 4,
+            "BaseType": "car",
+        }
+    ]
+}
+
+
+def vehicle_pack(version: str = "1.0.0") -> bytes:
+    """MiniPack <version>, also adding the vehicle blueprint vehicle.acme.rover."""
+    return mini_pack(version, {"Content/Config/Vehicles.json": json.dumps(VEHICLES).encode()})
+
+
 def big_pack(version: str, min_len: int) -> bytes:
     """A pack over `min_len` bytes: incompressible padding listed in its manifest."""
     padding = random.Random(version).randbytes(min_len)

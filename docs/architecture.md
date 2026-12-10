@@ -79,6 +79,7 @@ key = "NishishinjukuPack-1.2.0-carla-0.10.0-Linux.tar.gz"   # key relative to th
 sha256 = "…"                          # SHA-256 of the tarball (64 lowercase hex digits)
 size = 3221225472
 maps = ["NishishinjukuMap"]
+vehicles = ["vehicle.acme.rover"]     # optional. Vehicle blueprint ids the pack adds (written by publish; see "Vehicles" below)
 description = "…"                     # optional
 yanked = false                        # optional. true means it is not selected (still fetchable from a lock pinned by sha256)
 
@@ -94,6 +95,23 @@ NishishinjukuMap = ["autoware", "lanelet2", "navmesh", "opendrive", "sumo"]
 - `formats` lists format names per map name. `find --format` searches this index, and `find --assets` also covers map names that appear only here (data-only maps without a CARLA level).
   Releases published before `formats` was written are not found by format, only by map name (`carla-pack formats` still works on them once fetched).
   A manifest containing `formats` cannot be read by an older carla-pack that does not know this key (from before `formats` was added).
+- `vehicles` lists the vehicle blueprint ids (`vehicle.<make>.<model>`, lower case) the pack adds. `find --vehicle` / `find_vehicle` search this index.
+  Releases published before `vehicles` was written are not found by vehicle (`carla-pack vehicles` still lists them once fetched).
+  As with `formats`, a manifest containing `vehicles` cannot be read by a carla-pack from before this key was added.
+
+### Vehicles
+
+A pack registers the vehicles it adds in its catalog `Content/Config/Vehicles.json` (the shape of CARLA's own `VehicleParameters.json`).
+The server reads that file by name when it mounts the pack, and each entry becomes the blueprint `vehicle.<make>.<model>` in lower case:
+
+```json
+{"Vehicles": [{"Make": "Acme", "Model": "Rover", "Class": "/AcmePack/Blueprints/Vehicles/Rover/BP_Rover.BP_Rover_C",
+               "NumberOfWheels": 4, "BaseType": "car"}]}
+```
+
+- `publish` reads it from the tarball (in the same pass as `carla-pack.json` and the asset file) and writes the blueprint ids into `vehicles`. A pack without it adds no vehicles.
+  A catalog that is not valid JSON, or whose make and model do not form a blueprint id (empty, or with spaces), is refused.
+- A vehicle is searched by blueprint id; `<make>.<model>` (without `vehicle.`) and any letter case also work.
 
 ### Map data formats
 
@@ -159,13 +177,14 @@ A key with less than 2 minutes left is not used; the error says the key workflow
 | `src/hf.rs` | Fetching from public Hugging Face repositories (anonymous `resolve` URLs, resumed with Range) |
 | `src/rclone.rs` | Google Drive through rclone: the pinned remote spec, `cat --offset` (streamed, resumed), `lsjson` (access check, existence before publishing), `copyto` (publish), rclone errors → codes |
 | `src/s3.rs` | GET (resumed with Range) / HEAD / PUT; multipart upload above 64 MiB (aborted on failure). Path / virtual-host addressing |
-| `src/client.rs` | `resolve` / `find_map` / `fetch` (cache and verification) / `install` / `unpack` / `formats` / `map_data` / `publish` |
+| `src/client.rs` | `resolve` / `find_map` / `find_vehicle` / `fetch` (cache and verification) / `install` / `unpack` / `formats` / `map_data` / `publish` |
 | `src/pack.rs` | Safe tarball extraction, checking every file against `carla-pack.json`, installation |
 | `src/formats.rs` | Map data formats: reading the standard formats from `carla-pack.json` and the formats from `roadgen_asset.json`, the index, path resolution |
+| `src/vehicles.rs` | Vehicles: reading `Content/Config/Vehicles.json`, blueprint ids, the index |
 | `src/store.rs` | Token lookup, saved settings (login, repositories to search), cache location |
 | `src/auth.rs` | GitHub device flow (client ID only, no client secret) |
 | `src/python.rs` | PyO3 bindings (`carla_pack_registry._core`) |
-| `python/carla_pack_registry/deploy.py` | `deploy_pack` / `ensure_map`: mount / unmount on the CARLA server |
+| `python/carla_pack_registry/deploy.py` | `deploy_pack` / `ensure_map` / `ensure_vehicle`: mount / unmount on the CARLA server |
 | `python/carla_pack_registry/publish.py` | `publish`: check (Rust `plan_publish`) → upload (S3 and rclone in Rust, Hugging Face via `huggingface_hub`) → append (`append_entry`) |
 | `python/carla_pack_registry/cli.py` | The `carla-pack` command |
 | `templates/pack-repo/` | Manifest template and key rotation workflows for pack repositories |

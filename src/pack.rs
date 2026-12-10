@@ -2,7 +2,7 @@
 //! is checked against its own `carla-pack.json` and moved into a packs directory a CARLA
 //! server mounts from (`<package>/Linux/CarlaUnreal/Packs`, `-carla-packs=<dir>` or
 //! `carla.Client.mount_content_pack`).
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -49,6 +49,8 @@ pub struct InstalledPack {
     pub base_release: String,
     pub platform: String,
     pub maps: Vec<String>,
+    /// The vehicle blueprint ids its `Content/Config/Vehicles.json` adds (`vehicle.<make>.<model>`).
+    pub vehicles: Vec<String>,
     /// `<packs_dir>/<name>`: the folder to pass to `mount_content_pack`.
     pub path: PathBuf,
     /// Size of the tarball.
@@ -83,6 +85,7 @@ pub fn installed(packs_dir: &Path, expected: &Expected<'_>) -> Option<InstalledP
         && m.platform.eq_ignore_ascii_case(expected.platform))
     .then(|| InstalledPack {
         maps: m.map_names(),
+        vehicles: installed_vehicles(&dir),
         name: m.name,
         version: m.version,
         base_release: m.base_release,
@@ -161,6 +164,7 @@ fn install_tarball(
     fs::rename(&top, &target)?;
     Ok(InstalledPack {
         maps: manifest.map_names(),
+        vehicles: installed_vehicles(&target),
         name: manifest.name,
         version: manifest.version,
         base_release: manifest.base_release,
@@ -171,35 +175,70 @@ fn install_tarball(
     })
 }
 
+/// The vehicle ids of an installed (verified) pack; a catalog the server cannot read
+/// either adds none.
+fn installed_vehicles(dir: &Path) -> Vec<String> {
+    crate::vehicles::of_dir(dir).map(|v| crate::vehicles::index(&v)).unwrap_or_default()
+}
+
+/// One member read out of a pack tarball.
+pub struct Member {
+    /// The top-level folder it is under (the pack's name, in a well-formed pack).
+    pub folder: String,
+    pub data: Vec<u8>,
+}
+
+/// The members `wanted` (paths relative to the pack folder) of a pack tarball, read in one
+/// pass without unpacking the rest; those it does not hold are absent from the result.
+pub fn read_members(tarball: &Path, wanted: &[&str]) -> Result<BTreeMap<String, Member>> {
+    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(fs::File::open(tarball)?)));
+    let mut found = BTreeMap::new();
+    for entry in archive.entries().map_err(|e| bad_archive(tarball, e))? {
+        let mut entry = entry.map_err(|e| bad_archive(tarball, e))?;
+        if !matches!(entry.header().entry_type(), tar::EntryType::Regular | tar::EntryType::Continuous) {
+            continue;
+        }
+        let path = entry.path().map_err(|e| bad_archive(tarball, e))?.into_owned();
+        let parts: Vec<String> = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        let Some((folder, rest)) = parts.split_first() else { continue };
+        let rel = rest.join("/");
+        if wanted.contains(&rel.as_str()) && !found.contains_key(&rel) {
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).map_err(|e| bad_archive(tarball, e))?;
+            found.insert(rel, Member { folder: folder.clone(), data });
+            if found.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Reads `<top>/carla-pack.json` out of a pack tarball without unpacking the rest
 /// (for `publish`). The full check happens on install.
 pub fn read_manifest(tarball: &Path) -> Result<PackManifest> {
-    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(fs::File::open(tarball)?)));
-    for entry in archive.entries().map_err(|e| bad_archive(tarball, e))? {
-        let mut entry = entry.map_err(|e| bad_archive(tarball, e))?;
-        let path = entry.path().map_err(|e| bad_archive(tarball, e))?.into_owned();
-        let parts: Vec<_> = path.components().filter(|c| !matches!(c, Component::CurDir)).collect();
-        if parts.len() == 2 && parts[1].as_os_str() == MANIFEST_NAME {
-            let mut raw = Vec::new();
-            entry.read_to_end(&mut raw)?;
-            let m: PackManifest =
-                serde_json::from_slice(&raw).map_err(|e| Error::Pack(format!("invalid {MANIFEST_NAME}: {e}")))?;
-            if !is_pack_name(&m.name) || m.base_release.is_empty() || m.files.is_empty() {
-                return Err(Error::Pack(format!(
-                    "{} is not a built pack (name, base_release or files)",
-                    tarball.display()
-                )));
-            }
-            if parts[0].as_os_str() != m.name.as_str() {
-                return Err(Error::Pack(format!(
-                    "archive folder {:?} does not match pack name {:?}",
-                    parts[0], m.name
-                )));
-            }
-            return Ok(m);
-        }
+    built_manifest(tarball, read_members(tarball, &[MANIFEST_NAME])?.get(MANIFEST_NAME))
+}
+
+/// The manifest `member` of the pack `tarball`, checked to be a built pack's whose folder
+/// is named after it.
+pub fn built_manifest(tarball: &Path, member: Option<&Member>) -> Result<PackManifest> {
+    let member = member.ok_or_else(|| Error::Pack(format!("{} holds no <Pack>/{MANIFEST_NAME}", tarball.display())))?;
+    let m: PackManifest =
+        serde_json::from_slice(&member.data).map_err(|e| Error::Pack(format!("invalid {MANIFEST_NAME}: {e}")))?;
+    if !is_pack_name(&m.name) || m.base_release.is_empty() || m.files.is_empty() {
+        return Err(Error::Pack(format!("{} is not a built pack (name, base_release or files)", tarball.display())));
     }
-    Err(Error::Pack(format!("{} holds no <Pack>/{MANIFEST_NAME}", tarball.display())))
+    if member.folder != m.name {
+        return Err(Error::Pack(format!("archive folder {:?} does not match pack name {:?}", member.folder, m.name)));
+    }
+    Ok(m)
 }
 
 /// Unpacks a `.tar.gz` holding one top-level folder into `dest` and returns that folder.

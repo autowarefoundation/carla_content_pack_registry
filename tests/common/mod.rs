@@ -63,21 +63,38 @@ pub fn manifest(name: &str, version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     .unwrap()
 }
 
-/// A well-formed MiniPack providing the map MiniTown; `extra` members are appended as-is.
-pub fn mini_pack_version(version: &str, extra: &[(&str, Member)]) -> Vec<u8> {
-    let m = manifest(
-        "MiniPack",
-        version,
-        &[("Content/Paks/Linux/MiniPack-Linux.pak", PAK), ("Content/Maps/OpenDrive/MiniTown.xodr", XODR)],
-    );
-    let mut members = vec![
-        ("MiniPack/", Member::Dir),
-        ("MiniPack/carla-pack.json", Member::File(&m)),
-        ("MiniPack/Content/Paks/Linux/MiniPack-Linux.pak", Member::File(PAK)),
-        ("MiniPack/Content/Maps/OpenDrive/MiniTown.xodr", Member::File(XODR)),
-    ];
+/// A well-formed MiniPack providing the map MiniTown, holding (and listing) `files`;
+/// `extra` members are appended as-is.
+pub fn pack_with(version: &str, files: &[(&str, &[u8])], extra: &[(&str, Member)]) -> Vec<u8> {
+    let m = manifest("MiniPack", version, files);
+    let names: Vec<String> = files.iter().map(|(rel, _)| format!("MiniPack/{rel}")).collect();
+    let mut members = vec![("MiniPack/", Member::Dir), ("MiniPack/carla-pack.json", Member::File(&m))];
+    members.extend(names.iter().zip(files).map(|(name, (_, data))| (name.as_str(), Member::File(data))));
     members.extend(extra.iter().copied());
     targz(&members)
+}
+
+/// A well-formed MiniPack providing the map MiniTown; `extra` members are appended as-is.
+pub fn mini_pack_version(version: &str, extra: &[(&str, Member)]) -> Vec<u8> {
+    pack_with(
+        version,
+        &[("Content/Paks/Linux/MiniPack-Linux.pak", PAK), ("Content/Maps/OpenDrive/MiniTown.xodr", XODR)],
+        extra,
+    )
+}
+
+pub const VEHICLES: &[u8] =
+    br#"{"Vehicles": [{"Make": "Acme", "Model": "Rover", "NumberOfWheels": 4, "BaseType": "car",
+    "Class": "/MiniPack/Blueprints/Vehicles/Rover/BP_Rover.BP_Rover_C"}]}"#;
+
+/// A well-formed MiniPack `version` providing the map MiniTown and the vehicle
+/// `vehicle.acme.rover` (its `Content/Config/Vehicles.json`).
+pub fn vehicle_pack(version: &str) -> Vec<u8> {
+    pack_with(
+        version,
+        &[("Content/Paks/Linux/MiniPack-Linux.pak", PAK), ("Content/Config/Vehicles.json", VEHICLES)],
+        &[],
+    )
 }
 
 pub fn mini_pack(extra: &[(&str, Member)]) -> Vec<u8> {

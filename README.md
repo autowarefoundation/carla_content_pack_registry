@@ -93,6 +93,30 @@ CARLA_PACK_OFFLINE=1 carla-pack install NishishinjukuMap --map --packs-dir ./Pac
 
 Share or mount the cache directory (`CARLA_PACK_CACHE_DIR`) to give machines without network access the packs fetched elsewhere.
 
+### Vehicles
+
+Packs that add vehicles (their `Content/Config/Vehicles.json`) are found by the vehicle's blueprint id, `vehicle.<make>.<model>`
+(`<make>.<model>` and any letter case also work). `carla-pack publish` indexes them in `carla-packs.toml` (`vehicles`), so the search downloads nothing.
+
+```bash
+carla-pack find vehicle.acme.rover --vehicle                 # the newest pack adding that blueprint
+carla-pack install vehicle.acme.rover --vehicle --packs-dir ./Packs --mount localhost:2000
+carla-pack vehicles tier4/carla-packs/AcmePack               # a pack's vehicles (a pack folder or tarball also works)
+carla-pack ls --vehicles                                     # add a vehicles column to the list
+```
+
+```python
+from carla_pack_registry import Client, ensure_vehicle, pack_vehicles
+
+# Only when the server's blueprint library lacks it: find, fetch, verify, install and mount the pack. Otherwise None.
+ensure_vehicle(client, "vehicle.acme.rover", "/opt/carla/Linux/CarlaUnreal/Packs", repos=["tier4/carla-packs"])
+bp = client.get_world().get_blueprint_library().find("vehicle.acme.rover")   # no load_world needed
+
+release = Client().find_vehicle("vehicle.acme.rover")   # {"ref", ..., "vehicles": ["vehicle.acme.rover"]}
+Client().vehicles(release)                               # [{id, make, model, class, base_type, number_of_wheels}]
+pack_vehicles("/opt/carla/Linux/CarlaUnreal/Packs/AcmePack")   # an installed pack folder or a tarball
+```
+
 ### Getting map data by format
 
 A pack's map data can be retrieved as local paths by map name and format name. No CARLA server is needed (the pack is fetched, verified and extracted into the cache).
